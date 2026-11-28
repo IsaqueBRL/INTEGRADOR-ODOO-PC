@@ -2473,7 +2473,12 @@ export default async function handler(req, res) {
                 const emAberto = vivas.reduce((s, i) => s + Math.max(0, Number(i.amount_residual) || 0), 0);
                 const falta = Math.round(emAberto * 100) / 100;
                 const openAmount = (falta > 0.004 && falta < faturado - 0.004) ? falta : null;
-                return { ...o, payment_summary: paymentSummary, due_date: dueDate, open_amount: openAmount, items: [] };
+                // Faturas ativas do pedido (a seleção em lote da tela usa para pagar e para saber o que pular)
+                const invsAtivas = vivas.map(i => ({
+                    id: i.id, state: i.state, payment_state: i.payment_state,
+                    total: Number(i.amount_total) || 0, residual: Number(i.amount_residual) || 0
+                }));
+                return { ...o, payment_summary: paymentSummary, due_date: dueDate, open_amount: openAmount, invs: invsAtivas, items: [] };
             }).filter(o => {
                 if (statusSel.length === 0) return true;
                 // o pedido entra se casar com QUALQUER um dos status escolhidos

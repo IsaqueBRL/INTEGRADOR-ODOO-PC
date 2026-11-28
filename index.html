@@ -113,6 +113,25 @@
         
         .price-col { font-weight: 600; color: #222; }
         .valor-parcial { border-bottom: 1px dotted #999; cursor: default; }
+        /* seleção de várias vendas */
+        th.col-sel, td.col-sel { width: 36px; min-width: 36px; text-align: center; padding-left: 8px; padding-right: 8px; }
+        th.col-sel::after { content: none; }
+        th.col-sel { cursor: default; }
+        td.col-sel input, th.col-sel input { width: 16px; height: 16px; margin: 0; cursor: pointer; accent-color: #714B67; }
+        tr.vsel td { background: #f1e6ef !important; }
+        #vendasSection { padding-bottom: 76px; }
+        .sel-bar { display: none; position: fixed; left: 50%; transform: translateX(-50%); bottom: 18px; z-index: 900; align-items: center; gap: 12px; flex-wrap: wrap; justify-content: center; background: #fff; border: 1px solid #9a9a9a; box-shadow: 0 8px 28px rgba(0,0,0,.35); padding: 10px 16px; border-radius: 4px; font-size: 14px; font-weight: 600; color: #333; max-width: calc(100vw - 24px); }
+        .lote-lista { max-height: 210px; overflow-y: auto; border: 1px solid #d6dae0; border-radius: 4px; }
+        .lote-lista table { width: 100%; min-width: 0; border-collapse: collapse; font-size: 13px; }
+        .lote-lista th { position: sticky; top: 0; background: #eef0f3; color: #666; font-size: 11px; text-align: left; padding: 6px 8px; cursor: default; }
+        .lote-lista th::after { content: none; }
+        .lote-lista td { padding: 6px 8px; border-bottom: 1px solid #eee; }
+        .lote-lista td.num, .lote-lista th.num { text-align: right; white-space: nowrap; }
+        .lote-pular { margin-top: 8px; font-size: 13px; color: #8a5a00; background: #fff6e0; border: 1px solid #f1d28a; border-radius: 4px; padding: 8px 10px; }
+        .lote-total { text-align: right; font-weight: 700; font-size: 15px; color: #333; margin-top: 2px; }
+        .lote-res { font-size: 13px; line-height: 1.5; }
+        .lote-res .ok { color: #2e7d32; } .lote-res .erro { color: #c62828; } .lote-res .aviso { color: #8a5a00; }
+        .lote-res li { list-style: none; padding: 3px 0; border-bottom: 1px solid #eee; }
         .cost-col { color: #666; font-weight: 500; }
         .category-badge { background-color: #f0f0f0; padding: 4px 8px; border-radius: 6px; font-size: 12px; color: #444; border: 1px solid #ddd; }
         
@@ -885,6 +904,7 @@
             <table>
                 <thead>
                     <tr>
+                        <th class="col-sel"><input type="checkbox" id="vendasSelTodos" onclick="vendasSelTodos(this.checked)" title="Selecionar todas as vendas da lista"></th>
                         <th>LOCAL</th>
                         <th>DATA DO PEDIDO</th>
                         <th>NÚMERO DO PEDIDO</th>
@@ -898,6 +918,13 @@
                 </thead>
                 <tbody id="resultsVendas"></tbody>
             </table>
+        </div>
+
+        <div class="sel-bar" id="vendasSelBar">
+            <span id="vendasSelInfo"></span>
+            <button type="button" class="btn-save" onclick="abrirVencLote()">Alterar vencimento</button>
+            <button type="button" class="btn-save" style="background:#2e7d32;" onclick="abrirPagLote()">Finalizar pagamento</button>
+            <button type="button" class="btn-cancel" onclick="vendasSelLimpar()">Limpar seleção</button>
         </div>
     </div>
 
@@ -1213,6 +1240,15 @@
             <button class="btn-cancel" onclick="fecharModalPagamento()">Descartar</button>
             <button class="btn-save" id="btnConfirmPay" onclick="confirmarPagamentoOdoo()">Criar pagamento</button>
         </div>
+    </div>
+</div>
+
+<!-- Modais da seleção em lote (Vendas) -->
+<div class="modal-overlay" id="loteModal" style="z-index: 1120;">
+    <div class="modal" style="max-width: 560px;">
+        <h2 id="loteTitulo"></h2>
+        <div id="loteCorpo"></div>
+        <div class="modal-actions" id="loteAcoes"></div>
     </div>
 </div>
 
@@ -1595,6 +1631,7 @@
     document.addEventListener('click', function(e) {
         const th = e.target.closest('th');
         if (!th) return;
+        if (th.classList.contains('col-sel')) return; // coluna de caixinhas: não ordena
 
         const table = th.closest('table');
         if (!table) return;
@@ -3559,8 +3596,9 @@
             if (reqId !== vendasReqId) return; // o usuário já mudou os filtros: ignora esta resposta
 
             if (!data.result || data.result.length === 0) {
+                vendasSel.clear(); Object.keys(vendasDados).forEach(k => { delete vendasDados[k]; }); vendasAtualizarBarra();
                 status.innerText = "Nenhum pedido encontrado.";
-                results.innerHTML = `<tr><td colspan="9" style="text-align: center; color: #888;">Nenhum pedido encontrado</td></tr>`;
+                results.innerHTML = `<tr><td colspan="10" style="text-align: center; color: #888;">Nenhum pedido encontrado</td></tr>`;
                 return;
             }
 
@@ -3569,6 +3607,8 @@
                 : `${data.result.length} pedido(s) encontrado(s):`;
             let html = "";
             Object.keys(vendasItens).forEach(k => { delete vendasItens[k]; });
+            Object.keys(vendasDados).forEach(k => { delete vendasDados[k]; });
+            vendasSel.clear();
 
             data.result.forEach(sale => {
                 const clientName = Array.isArray(sale.partner_id) ? sale.partner_id[1] : "-";
@@ -3580,9 +3620,11 @@
                 const dias = diasParaVencer(sale);
                 const itens = Array.isArray(sale.items) ? sale.items : [];
                 vendasItens[sale.id] = itens;
+                vendasDados[sale.id] = { id: sale.id, name: orderNum, cliente: clientName, state: sale.state, invs: Array.isArray(sale.invs) ? sale.invs : [] };
 
                 html += `
                     <tr style="cursor: pointer;" onclick="abrirDetalhesVenda(${sale.id})">
+                        <td class="col-sel" onclick="event.stopPropagation()"><input type="checkbox" onchange="vendasSelToggle(${sale.id}, this.checked, this)" aria-label="Selecionar ${escHtml(orderNum)}"></td>
                         <td>${escHtml(warehouseName)}</td>
                         <td data-sort="${dataParaOrdenar(sale.date_order)}">${formatarSoData(sale.date_order)}</td>
                         <td><strong style="color: var(--primary-color); text-decoration: underline;">${escHtml(orderNum)}</strong></td>
@@ -3598,10 +3640,11 @@
             const tipQtd = document.getElementById('qtdTooltip'); if (tipQtd) tipQtd.style.display = 'none';
             results.innerHTML = html;
             ordenarPorDataDesc('resultsVendas');
+            vendasAtualizarBarra();
         } catch (e) {
             if (reqId !== vendasReqId) return; // erro de uma busca antiga: não apaga o resultado da busca nova
             status.innerText = "Erro ao carregar pedidos.";
-            results.innerHTML = `<tr><td colspan="9" style="text-align: center; color: red;">Erro ao carregar dados</td></tr>`;
+            results.innerHTML = `<tr><td colspan="10" style="text-align: center; color: red;">Erro ao carregar dados</td></tr>`;
         }
     }
 
@@ -3612,6 +3655,216 @@
         const ordem = v => String(Math.round(Number(v || 0) * 100)).padStart(12, '0'); // ordena pelo valor mostrado em destaque
         if (aberto == null) return `<td class="price-col" data-sort="${ordem(total)}">${brl(total)}</td>`;
         return `<td class="price-col" data-sort="${ordem(aberto)}"><span class="valor-parcial" data-total="${Number(total || 0).toFixed(2)}">${brl(aberto)}</span></td>`;
+    }
+
+    /* ------------------------------------------------------------
+       SELEÇÃO EM LOTE (tela de Vendas): alterar vencimento e finalizar pagamento de várias vendas de uma vez.
+       Reaproveita as ações que já existem: update_sale_dates (vencimento) e register_payment (lança a fatura e paga).
+       ------------------------------------------------------------ */
+    const vendasSel = new Set();   // ids dos pedidos marcados
+    const vendasDados = {};        // id -> { id, name, cliente, state, invs[] } da lista atual
+    let loteRodando = false;
+    let loteCtx = null;
+
+    // faturas que ainda têm valor a pagar (rascunho paga o total; lançada paga o saldo)
+    function vendaFaturasAbertas(d) {
+        return (d.invs || [])
+            .filter(i => i.state !== 'cancel' && i.payment_state !== 'paid' && i.payment_state !== 'in_payment')
+            .map(i => ({ id: i.id, valor: Math.round((i.state === 'draft' ? i.total : i.residual) * 100) / 100 }))
+            .filter(i => i.valor > 0.004);
+    }
+    // motivo para PULAR a venda (texto vazio = pode entrar)
+    function vendaMotivoVenc(d) {
+        if (d.state === 'cancel') return 'pedido cancelado';
+        if ((d.invs || []).length && vendaFaturasAbertas(d).length === 0) return 'já está paga';
+        return '';
+    }
+    function vendaMotivoPag(d) {
+        if (d.state === 'cancel') return 'pedido cancelado';
+        if (d.state === 'draft' || d.state === 'sent') return 'orçamento ainda não confirmado';
+        if (!(d.invs || []).length) return 'sem fatura, gere a fatura no pedido';
+        if (vendaFaturasAbertas(d).length === 0) return 'já está paga';
+        return '';
+    }
+    const vendaAPagar = d => vendaFaturasAbertas(d).reduce((t, f) => t + f.valor, 0);
+
+    function vendasAtualizarBarra() {
+        const bar = document.getElementById('vendasSelBar');
+        if (!bar) return;
+        const n = vendasSel.size;
+        const total = Object.keys(vendasDados).length;
+        const todos = document.getElementById('vendasSelTodos');
+        if (todos) { todos.checked = n > 0 && n === total; todos.indeterminate = n > 0 && n < total; }
+        if (!n) { bar.style.display = 'none'; return; }
+        let aReceber = 0;
+        vendasSel.forEach(id => { const d = vendasDados[id]; if (d && !vendaMotivoPag(d)) aReceber += vendaAPagar(d); });
+        document.getElementById('vendasSelInfo').textContent = `${n} selecionada${n === 1 ? '' : 's'} · A receber: ${pgFmt(aReceber)}`;
+        bar.style.display = 'flex';
+    }
+    function vendasSelToggle(id, marcado, cb) {
+        if (marcado) vendasSel.add(id); else vendasSel.delete(id);
+        const tr = cb && cb.closest('tr');
+        if (tr) tr.classList.toggle('vsel', !!marcado);
+        vendasAtualizarBarra();
+    }
+    function vendasSelTodos(marcado) {
+        document.querySelectorAll('#resultsVendas tr').forEach(tr => {
+            const cb = tr.querySelector('td.col-sel input');
+            if (!cb || getComputedStyle(tr).display === 'none') return;
+            cb.checked = marcado;
+            const m = /vendasSelToggle\((\d+),/.exec(cb.getAttribute('onchange') || '');
+            if (m) { if (marcado) vendasSel.add(Number(m[1])); else vendasSel.delete(Number(m[1])); }
+            tr.classList.toggle('vsel', marcado);
+        });
+        vendasAtualizarBarra();
+    }
+    function vendasSelLimpar() {
+        vendasSelTodos(false);
+        vendasSel.clear();
+        vendasAtualizarBarra();
+    }
+
+    // ---- partes comuns das janelas ----
+    function loteSeparar(motivoFn) {
+        const ok = [], pulados = [];
+        [...vendasSel].forEach(id => {
+            const d = vendasDados[id];
+            if (!d) return;
+            const m = motivoFn(d);
+            if (m) pulados.push({ d, m }); else ok.push(d);
+        });
+        return { ok, pulados };
+    }
+    function loteHtmlPulados(pulados) {
+        if (!pulados.length) return '';
+        return `<div class="lote-pular"><strong>${pulados.length} venda${pulados.length === 1 ? '' : 's'} ${pulados.length === 1 ? 'será pulada' : 'serão puladas'}:</strong><br>` +
+            pulados.map(x => `${escHtml(x.d.name)} (${escHtml(x.m)})`).join('<br>') + '</div>';
+    }
+    function loteAbrir(titulo, corpo, acoes) {
+        document.getElementById('loteTitulo').textContent = titulo;
+        document.getElementById('loteCorpo').innerHTML = corpo;
+        document.getElementById('loteAcoes').innerHTML = acoes;
+        document.getElementById('loteModal').style.display = 'flex';
+    }
+    function loteFechar() {
+        if (loteRodando) return;
+        document.getElementById('loteModal').style.display = 'none';
+    }
+    function loteFecharEAtualizar() {
+        document.getElementById('loteModal').style.display = 'none';
+        vendasSelLimpar();
+        buscarVendas();
+    }
+    function loteRelatorio(titulo, resultados, pulados) {
+        const feitos = resultados.filter(r => r.ok).length;
+        const falhas = resultados.length - feitos;
+        const linhas = resultados.map(r => r.ok
+            ? `<li class="${r.aviso ? 'aviso' : 'ok'}">${r.aviso ? '⚠' : '✓'} ${escHtml(r.d.name)} — ${escHtml(r.msg || 'ok')}${r.aviso ? ' (' + escHtml(r.aviso) + ')' : ''}</li>`
+            : `<li class="erro">✗ ${escHtml(r.d.name)} — ${escHtml(r.msg || 'erro')}</li>`).join('')
+            + pulados.map(x => `<li class="aviso">↷ ${escHtml(x.d.name)} — pulada (${escHtml(x.m)})</li>`).join('');
+        loteAbrir(titulo,
+            `<p style="margin-bottom:8px;font-size:14px;"><strong>${feitos}</strong> concluída${feitos === 1 ? '' : 's'}` +
+            (falhas ? `, <strong style="color:#c62828">${falhas}</strong> com erro` : '') +
+            (pulados.length ? `, ${pulados.length} pulada${pulados.length === 1 ? '' : 's'}` : '') + '.</p>' +
+            `<div class="lote-lista"><ul class="lote-res" style="padding:4px 10px;margin:0;">${linhas}</ul></div>`,
+            `<button class="btn-save" onclick="loteFecharEAtualizar()">Fechar</button>`);
+    }
+    async function lotePost(corpo) {
+        const r = await fetch('/api/odoo', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(corpo) });
+        let j = {};
+        try { j = await r.json(); } catch (e) { j = { error: 'Resposta inesperada do servidor.' }; }
+        return j;
+    }
+
+    // ---- alterar vencimento em lote ----
+    function abrirVencLote() {
+        const { ok, pulados } = loteSeparar(vendaMotivoVenc);
+        if (!ok.length) { alert('Nenhuma das vendas selecionadas pode ter o vencimento alterado.\n\n' + pulados.map(x => x.d.name + ': ' + x.m).join('\n')); return; }
+        loteCtx = { ok, pulados };
+        loteAbrir('Alterar vencimento',
+            `<p style="font-size:14px;margin-bottom:6px;">O vencimento de <strong>${ok.length}</strong> venda${ok.length === 1 ? '' : 's'} será alterado:</p>` +
+            `<div class="lote-lista"><table><thead><tr><th>PEDIDO</th><th>CLIENTE</th></tr></thead><tbody>` +
+            ok.map(d => `<tr><td><strong>${escHtml(d.name)}</strong></td><td>${escHtml(d.cliente)}</td></tr>`).join('') + '</tbody></table></div>' +
+            loteHtmlPulados(pulados) +
+            `<label style="margin-top:10px;">Nova data de vencimento</label><input type="date" id="loteDataVenc" value="${hojeISO()}">`,
+            `<button class="btn-cancel" onclick="loteFechar()">Cancelar</button><button class="btn-save" id="btnLoteVenc" onclick="confirmarVencLote()">Alterar vencimento</button>`);
+    }
+    async function confirmarVencLote() {
+        if (loteRodando || !loteCtx) return;
+        const data = document.getElementById('loteDataVenc').value;
+        if (!data) return alert('Informe a data de vencimento.');
+        loteRodando = true;
+        const btn = document.getElementById('btnLoteVenc');
+        btn.disabled = true;
+        const resultados = [];
+        try {
+            for (let i = 0; i < loteCtx.ok.length; i++) {
+                const d = loteCtx.ok[i];
+                btn.textContent = `Processando ${i + 1} de ${loteCtx.ok.length}...`;
+                try {
+                    const j = await lotePost({ action: 'update_sale_dates', order_id: d.id, due_date: data });
+                    if (j.success) resultados.push({ d, ok: true, msg: 'vencimento ' + formatarDataISO(data), aviso: (j.warnings || []).join(' ') });
+                    else resultados.push({ d, ok: false, msg: j.error || 'Não foi possível alterar.' });
+                } catch (e) {
+                    resultados.push({ d, ok: false, msg: 'Erro de conexão (confira a venda).' });
+                }
+            }
+        } finally {
+            loteRodando = false;
+        }
+        loteRelatorio('Vencimento alterado', resultados, loteCtx.pulados);
+    }
+
+    // ---- finalizar pagamento em lote ----
+    async function abrirPagLote() {
+        const { ok, pulados } = loteSeparar(vendaMotivoPag);
+        if (!ok.length) { alert('Nenhuma das vendas selecionadas pode ser paga agora.\n\n' + pulados.map(x => x.d.name + ': ' + x.m).join('\n')); return; }
+        const contas = await carregarDiarios();
+        const primeira = (contas || []).find(j => j.has_journal !== false);
+        if (!primeira) { alert('Nenhuma conta de pagamento (Banco e caixa) disponível.'); return; }
+        loteCtx = { ok, pulados };
+        const total = ok.reduce((t, d) => t + vendaAPagar(d), 0);
+        loteAbrir('Finalizar pagamento',
+            `<p style="font-size:14px;margin-bottom:6px;"><strong>${ok.length}</strong> venda${ok.length === 1 ? '' : 's'} ${ok.length === 1 ? 'será paga' : 'serão pagas'} pelo valor que falta:</p>` +
+            `<div class="lote-lista"><table><thead><tr><th>PEDIDO</th><th>CLIENTE</th><th class="num">A PAGAR</th></tr></thead><tbody>` +
+            ok.map(d => `<tr><td><strong>${escHtml(d.name)}</strong></td><td>${escHtml(d.cliente)}</td><td class="num">${pgFmt(vendaAPagar(d))}</td></tr>`).join('') + '</tbody></table></div>' +
+            `<div class="lote-total">Total: ${pgFmt(total)}</div>` +
+            loteHtmlPulados(pulados) +
+            `<label style="margin-top:10px;">Conta</label><select id="lotePagConta">${pgOpcoes(primeira.id)}</select>` +
+            `<label style="margin-top:6px;">Data do pagamento</label><input type="date" id="lotePagData" value="${hojeISO()}">`,
+            `<button class="btn-cancel" onclick="loteFechar()">Cancelar</button><button class="btn-save" style="background:#2e7d32;" id="btnLotePag" onclick="confirmarPagLote()">Finalizar pagamento</button>`);
+    }
+    async function confirmarPagLote() {
+        if (loteRodando || !loteCtx) return;
+        const journal_id = document.getElementById('lotePagConta').value;
+        const payment_date = document.getElementById('lotePagData').value;
+        if (!journal_id) return alert('Escolha a conta do pagamento.');
+        if (!payment_date) return alert('Informe a data do pagamento.');
+        loteRodando = true;
+        const btn = document.getElementById('btnLotePag');
+        btn.disabled = true;
+        const lote = Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+        const resultados = [];
+        try {
+            for (let i = 0; i < loteCtx.ok.length; i++) {
+                const d = loteCtx.ok[i];
+                btn.textContent = `Processando ${i + 1} de ${loteCtx.ok.length}...`;
+                let pago = 0, falha = '';
+                for (const f of vendaFaturasAbertas(d)) {
+                    try {
+                        const j = await lotePost({ action: 'register_payment', order_id: f.id, journal_id, amount: f.valor, payment_date, invoice_date: hojeISO(), request_id: lote + '-' + f.id });
+                        if (j.success) pago += f.valor; else { falha = j.error || 'Não foi possível registrar o pagamento.'; break; }
+                    } catch (e) {
+                        falha = 'Erro de conexão (confira a venda).'; break;
+                    }
+                }
+                if (falha) resultados.push({ d, ok: false, msg: falha + (pago > 0.004 ? ' (já foram pagos ' + pgFmt(pago) + ')' : '') });
+                else resultados.push({ d, ok: true, msg: 'pago ' + pgFmt(pago) });
+            }
+        } finally {
+            loteRodando = false;
+        }
+        loteRelatorio('Pagamento finalizado', resultados, loteCtx.pulados);
     }
 
     /* 4. BUSCAR FINANCEIRO */
