@@ -112,7 +112,7 @@
         tr:hover { background-color: #f8f9fa; }
         
         .price-col { font-weight: 600; color: #222; }
-        .valor-de { display: block; font-size: 11px; font-weight: 500; color: #888; margin-top: 1px; }
+        .valor-parcial { border-bottom: 1px dotted #999; cursor: default; }
         .cost-col { color: #666; font-weight: 500; }
         .category-badge { background-color: #f0f0f0; padding: 4px 8px; border-radius: 6px; font-size: 12px; color: #444; border: 1px solid #ddd; }
         
@@ -893,7 +893,7 @@
                         <th>VENCIMENTO</th>
                         <th>SOBRE DIAS</th>
                         <th>QUANTIDADE</th>
-                        <th>VALOR / A RECEBER</th>
+                        <th>VALOR DA VENDA</th>
                     </tr>
                 </thead>
                 <tbody id="resultsVendas"></tbody>
@@ -3492,10 +3492,16 @@
         document.body.appendChild(tip);
         const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
         function mostrar(badge) {
-            const itens = vendasItens[badge.dataset.saleId] || [];
-            if (itens.length === 0) { tip.style.display = 'none'; return; }
-            tip.innerHTML = '<table><thead><tr><th>PRODUTO</th><th>QTD.</th></tr></thead><tbody>' +
-                itens.map(i => `<tr><td>${esc(i.name)}</td><td>${esc(Number(i.qty))}x</td></tr>`).join('') + '</tbody></table>';
+            if (badge.classList.contains('valor-parcial')) {
+                // venda com pagamento parcial: a coluna mostra o que falta; aqui aparece o valor total da venda
+                tip.innerHTML = '<table><thead><tr><th>VENDA</th><th>VALOR</th></tr></thead><tbody>' +
+                    `<tr><td>Valor total da venda</td><td>R$ ${esc(Number(badge.dataset.total || 0).toFixed(2))}</td></tr></tbody></table>`;
+            } else {
+                const itens = vendasItens[badge.dataset.saleId] || [];
+                if (itens.length === 0) { tip.style.display = 'none'; return; }
+                tip.innerHTML = '<table><thead><tr><th>PRODUTO</th><th>QTD.</th></tr></thead><tbody>' +
+                    itens.map(i => `<tr><td>${esc(i.name)}</td><td>${esc(Number(i.qty))}x</td></tr>`).join('') + '</tbody></table>';
+            }
             // mede fora da tela primeiro (a largura depende da posição) e só depois posiciona dentro da janela visível
             tip.style.left = '-9999px'; tip.style.top = '0px';
             tip.style.display = 'block';
@@ -3510,11 +3516,11 @@
             tip.style.top = top + 'px';
         }
         document.addEventListener('mouseover', e => {
-            const b = e.target.closest && e.target.closest('.qtd-badge');
+            const b = e.target.closest && e.target.closest('.qtd-badge, .valor-parcial');
             if (b) mostrar(b);
         });
         document.addEventListener('mouseout', e => {
-            const b = e.target.closest && e.target.closest('.qtd-badge');
+            const b = e.target.closest && e.target.closest('.qtd-badge, .valor-parcial');
             if (b) tip.style.display = 'none';
         });
         window.addEventListener('scroll', () => { tip.style.display = 'none'; }, true);
@@ -3599,13 +3605,13 @@
         }
     }
 
-    // Coluna de valor da lista de vendas: com pagamento parcial mostra o que FALTA pagar (e o total embaixo);
+    // Coluna de valor da lista de vendas: com pagamento parcial mostra o que FALTA pagar (o total aparece ao passar o mouse);
     // sem pagamento parcial (não paga ou quitada) mostra o valor total, como sempre.
     function celulaValorVenda(total, aberto) {
         const brl = v => 'R$ ' + Number(v || 0).toFixed(2);
         const ordem = v => String(Math.round(Number(v || 0) * 100)).padStart(12, '0'); // ordena pelo valor mostrado em destaque
         if (aberto == null) return `<td class="price-col" data-sort="${ordem(total)}">${brl(total)}</td>`;
-        return `<td class="price-col" data-sort="${ordem(aberto)}" title="Falta pagar ${brl(aberto)} de ${brl(total)}">${brl(aberto)}<small class="valor-de">de ${brl(total)}</small></td>`;
+        return `<td class="price-col" data-sort="${ordem(aberto)}"><span class="valor-parcial" data-total="${Number(total || 0).toFixed(2)}">${brl(aberto)}</span></td>`;
     }
 
     /* 4. BUSCAR FINANCEIRO */
