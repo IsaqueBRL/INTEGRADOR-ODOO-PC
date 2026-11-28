@@ -3608,7 +3608,7 @@
             let html = "";
             Object.keys(vendasItens).forEach(k => { delete vendasItens[k]; });
             Object.keys(vendasDados).forEach(k => { delete vendasDados[k]; });
-            vendasSel.clear();
+            vendasSel.clear(); vendasAncora = null;
 
             data.result.forEach(sale => {
                 const clientName = Array.isArray(sale.partner_id) ? sale.partner_id[1] : "-";
@@ -3624,7 +3624,7 @@
 
                 html += `
                     <tr style="cursor: pointer;" onclick="abrirDetalhesVenda(${sale.id})">
-                        <td class="col-sel" onclick="event.stopPropagation()"><input type="checkbox" onchange="vendasSelToggle(${sale.id}, this.checked, this)" aria-label="Selecionar ${escHtml(orderNum)}"></td>
+                        <td class="col-sel" onclick="event.stopPropagation()"><input type="checkbox" data-sale-id="${sale.id}" onclick="vendasCliqueCaixa(event, this)" title="Shift+clique marca um intervalo" aria-label="Selecionar ${escHtml(orderNum)}"></td>
                         <td>${escHtml(warehouseName)}</td>
                         <td data-sort="${dataParaOrdenar(sale.date_order)}">${formatarSoData(sale.date_order)}</td>
                         <td><strong style="color: var(--primary-color); text-decoration: underline;">${escHtml(orderNum)}</strong></td>
@@ -3701,21 +3701,41 @@
         document.getElementById('vendasSelInfo').textContent = `${n} selecionada${n === 1 ? '' : 's'} · A receber: ${pgFmt(aReceber)}`;
         bar.style.display = 'flex';
     }
-    function vendasSelToggle(id, marcado, cb) {
+    // Última caixinha clicada (ponto de partida do Shift+clique)
+    let vendasAncora = null;
+    function vendasMarcar(cb, marcado) {
+        cb.checked = marcado;
+        const id = Number(cb.dataset.saleId);
         if (marcado) vendasSel.add(id); else vendasSel.delete(id);
-        const tr = cb && cb.closest('tr');
-        if (tr) tr.classList.toggle('vsel', !!marcado);
+        const tr = cb.closest('tr');
+        if (tr) tr.classList.toggle('vsel', marcado);
+    }
+    // caixinhas das linhas visíveis, na ordem em que aparecem na tela (respeita a ordenação)
+    function vendasCaixasVisiveis() {
+        return Array.from(document.querySelectorAll('#resultsVendas td.col-sel input'))
+            .filter(c => { const tr = c.closest('tr'); return tr && getComputedStyle(tr).display !== 'none'; });
+    }
+    // Clique normal marca/desmarca uma venda. Shift+clique aplica o mesmo estado a todas entre a última clicada e esta.
+    function vendasCliqueCaixa(ev, cb) {
+        const marcado = cb.checked;
+        if (ev.shiftKey && vendasAncora && vendasAncora.isConnected && vendasAncora !== cb) {
+            const caixas = vendasCaixasVisiveis();
+            const a = caixas.indexOf(vendasAncora), b = caixas.indexOf(cb);
+            if (a !== -1 && b !== -1) {
+                for (let i = Math.min(a, b); i <= Math.max(a, b); i++) vendasMarcar(caixas[i], marcado);
+                if (window.getSelection) window.getSelection().removeAllRanges(); // o Shift também seleciona texto na tela
+                vendasAncora = cb;
+                vendasAtualizarBarra();
+                return;
+            }
+        }
+        vendasMarcar(cb, marcado);
+        vendasAncora = cb;
         vendasAtualizarBarra();
     }
     function vendasSelTodos(marcado) {
-        document.querySelectorAll('#resultsVendas tr').forEach(tr => {
-            const cb = tr.querySelector('td.col-sel input');
-            if (!cb || getComputedStyle(tr).display === 'none') return;
-            cb.checked = marcado;
-            const m = /vendasSelToggle\((\d+),/.exec(cb.getAttribute('onchange') || '');
-            if (m) { if (marcado) vendasSel.add(Number(m[1])); else vendasSel.delete(Number(m[1])); }
-            tr.classList.toggle('vsel', marcado);
-        });
+        vendasCaixasVisiveis().forEach(cb => vendasMarcar(cb, marcado));
+        vendasAncora = null;
         vendasAtualizarBarra();
     }
     function vendasSelLimpar() {
