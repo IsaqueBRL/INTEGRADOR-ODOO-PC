@@ -2442,7 +2442,7 @@ export default async function handler(req, res) {
             const [invoices, linhasJuntas] = await Promise.all([
                 allInvoiceIds.length > 0
                     ? execute("account.move", "search_read", [[["id", "in", allInvoiceIds]]], {
-                        fields: ["id", "payment_state", "state", "invoice_date_due"]
+                        fields: ["id", "payment_state", "state", "invoice_date_due", "amount_total", "amount_residual"]
                     })
                     : Promise.resolve([]),
                 filtraPorPagamento ? Promise.resolve(null) : buscarLinhas(orderIds)
@@ -2468,7 +2468,12 @@ export default async function handler(req, res) {
                 let dueDate = null;
                 if (abertas.length > 0) dueDate = abertas.map(i => i.invoice_date_due).sort()[0];
                 else if (ativas.length > 0) dueDate = ativas.map(i => i.invoice_date_due).sort().pop();
-                return { ...o, payment_summary: paymentSummary, due_date: dueDate, items: [] };
+                // Pagamento parcial: quanto ainda falta pagar (só vem preenchido quando já houve pagamento e ainda há saldo)
+                const faturado = vivas.reduce((s, i) => s + (Number(i.amount_total) || 0), 0);
+                const emAberto = vivas.reduce((s, i) => s + Math.max(0, Number(i.amount_residual) || 0), 0);
+                const falta = Math.round(emAberto * 100) / 100;
+                const openAmount = (falta > 0.004 && falta < faturado - 0.004) ? falta : null;
+                return { ...o, payment_summary: paymentSummary, due_date: dueDate, open_amount: openAmount, items: [] };
             }).filter(o => {
                 if (statusSel.length === 0) return true;
                 // o pedido entra se casar com QUALQUER um dos status escolhidos
