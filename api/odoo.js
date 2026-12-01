@@ -618,6 +618,7 @@ export default async function handler(req, res) {
         // Mantém a(s) fatura(s) PROVISÓRIA(S) (rascunho) do pedido idênticas às linhas do pedido de venda:
         // atualiza quantidade/preço/desconto, cria as linhas novas e apaga as que saíram do pedido.
         // Faturas já lançadas (posted) nunca são mexidas aqui.
+        // (antes só a QUANTIDADE das linhas existentes era copiada: desconto e preço alterados no pedido ficavam de fora da fatura)
         const sincronizarFaturaProvisoriaComPedido = async (orderId) => {
             const oid = Number(orderId);
             const ped = await execute("sale.order", "read", [[oid]], { fields: ["invoice_ids"] });
@@ -629,7 +630,7 @@ export default async function handler(req, res) {
 
             // Nomes dos campos mudam entre versões do Odoo (tax_id/tax_ids, product_uom/product_uom_id)
             let defsSol = {};
-            try { defsSol = await execute("sale.order.line", "fields_get", [], { attributes: ["type"] }) || {}; } catch (e) { defsSol = {}; }
+            try { defsSol = await cached("fields_sync_sale.order.line", TTL_LONG, () => execute("sale.order.line", "fields_get", [], { attributes: ["type"] })) || {}; } catch (e) { defsSol = {}; }
             const campoImposto = defsSol.tax_ids ? "tax_ids" : (defsSol.tax_id ? "tax_id" : null);
             const campoUnidade = defsSol.product_uom_id ? "product_uom_id" : (defsSol.product_uom ? "product_uom" : null);
             const camposSol = ["id", "product_id", "name", "product_uom_qty", "price_unit", "discount"];
@@ -657,6 +658,8 @@ export default async function handler(req, res) {
                     if (l) {
                         const vals = {};
                         if (diferente(l.quantity, s.product_uom_qty)) vals.quantity = s.product_uom_qty;
+                        if (diferente(l.price_unit, s.price_unit)) vals.price_unit = s.price_unit;
+                        if (diferente(l.discount, s.discount)) vals.discount = Number(s.discount) || 0;
                         if (Object.keys(vals).length > 0) cmds.push([1, l.id, vals]);
                     } else {
                         const vals = await onlyExistingFields("account.move.line", {
@@ -1095,6 +1098,10 @@ export default async function handler(req, res) {
 
             let lancadaAgora = false;
             let excedente = 0;
+            let pagoNaFatura = 0;
+            // "cap_to_balance": o valor nunca passa do saldo real da fatura (sem crédito do cliente). Usado no pagamento em lote,
+            // onde os valores vêm da lista da tela e podem estar desatualizados (venda alterada ou paga por outra pessoa).
+            const limitarAoSaldo = body.cap_to_balance === true;
             try {
                 try {
                     lancadaAgora = await lancarFaturaSeProvisoria(invoiceId, invoice_date);
@@ -1108,7 +1115,9 @@ export default async function handler(req, res) {
                 const valor = r2c(amount);
                 const residual = c ? Math.max(0, r2c(c.inv.amount_residual)) : valor;
                 const paraFatura = Math.min(valor, residual);
-                excedente = r2c(valor - paraFatura);
+                if (limitarAoSaldo && paraFatura <= 0.004) throw new Error("esta fatura já está paga.");
+                excedente = limitarAoSaldo ? 0 : r2c(valor - paraFatura);
+                pagoNaFatura = paraFatura;
 
                 if (paraFatura > 0.004) {
                     const ctx = { active_model: "account.move", active_ids: [invoiceId] };
@@ -1146,7 +1155,7 @@ export default async function handler(req, res) {
 
             // Fatura paga => tranca a entrega do pedido
             try { await sincronizarBloqueioEntregas(invoiceId); } catch (e) { /* melhor esforço */ }
-            const respostaPag = { success: true, excess: excedente };
+            const respostaPag = { success: true, excess: excedente, paid: pagoNaFatura };
             if (chavePag) _pagamentosRecentes.set(chavePag, { estado: "ok", resposta: respostaPag, exp: Date.now() + 120000 });
             return res.status(200).json(respostaPag);
         }
@@ -2045,7 +2054,27 @@ export default async function handler(req, res) {
 
             await applyForcedAccountToInvoice(Number(invoice_id));
 
-            return res.status(200).json({ success: true });
+            // A fatura provisória acompanha o pedido. Então o desconto mudado aqui também vai para a linha do pedido;
+            // sem isso, na próxima sincronização o desconto do pedido voltaria por cima do que foi digitado na fatura.
+            const avisosFatura = [];
+            const linhasComId = (lines || []).filter(l => l && l.id);
+            if (linhasComId.length > 0) {
+                try {
+                    const ml = await execute("account.move.line", "read", [linhasComId.map(l => Number(l.id))], { fields: ["id", "sale_line_ids"] });
+                    for (const m of (ml || [])) {
+                        const sids = m.sale_line_ids || [];
+                        if (sids.length === 0) continue;
+                        const novo = Number((linhasComId.find(l => Number(l.id) === m.id) || {}).discount) || 0;
+                        try {
+                            await execute("sale.order.line", "write", [sids, { discount: novo }], { context: { skip_procurement: true } });
+                        } catch (e) {
+                            avisosFatura.push("Desconto salvo na fatura, mas não foi possível copiá-lo para o pedido: " + e.message);
+                        }
+                    }
+                } catch (e) { /* melhor esforço */ }
+            }
+
+            return res.status(200).json({ success: true, warnings: avisosFatura });
         }
 
         // AÇÃO: LANÇAR (CONFIRMAR) A FATURA
@@ -2539,6 +2568,11 @@ export default async function handler(req, res) {
                     fields: ["id", "product_id", "product_uom_qty", "price_unit", "discount", "price_subtotal"]
                 })) || [];
                 if (linhasPedido.length === 0) return res.status(502).json({ error: "Não consegui carregar os itens da venda. Tente abrir novamente." });
+            }
+            // Pedido confirmado com fatura provisória: confere se ela acompanha o pedido (desconto, preço, quantidade, produtos)
+            // antes de mostrar os totais. Só escreve quando há diferença; falha aqui não impede de abrir o pedido.
+            if ((order.state === "sale" || order.state === "done") && Array.isArray(order.invoice_ids) && order.invoice_ids.length > 0) {
+                try { await sincronizarFaturaProvisoriaComPedido(oid); } catch (e) { console.error("sync fatura (detalhe)", oid, e.message); }
             }
             const invoices = (order.invoice_ids && order.invoice_ids.length > 0)
                 ? await execute("account.move", "search_read", [[["id", "in", order.invoice_ids]]], { fields: ["id", "name", "state", "payment_state", "amount_total", "amount_residual", "invoice_date_due"] })

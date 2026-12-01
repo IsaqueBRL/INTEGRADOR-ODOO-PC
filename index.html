@@ -3872,8 +3872,8 @@
                 let pago = 0, falha = '';
                 for (const f of vendaFaturasAbertas(d)) {
                     try {
-                        const j = await lotePost({ action: 'register_payment', order_id: f.id, journal_id, amount: f.valor, payment_date, invoice_date: hojeISO(), request_id: lote + '-' + f.id });
-                        if (j.success) pago += f.valor; else { falha = j.error || 'Não foi possível registrar o pagamento.'; break; }
+                        const j = await lotePost({ action: 'register_payment', order_id: f.id, journal_id, amount: f.valor, payment_date, invoice_date: hojeISO(), request_id: lote + '-' + f.id, cap_to_balance: true });
+                        if (j.success) pago += (typeof j.paid === 'number' ? j.paid : f.valor); else { falha = j.error || 'Não foi possível registrar o pagamento.'; break; }
                     } catch (e) {
                         falha = 'Erro de conexão (confira a venda).'; break;
                     }
