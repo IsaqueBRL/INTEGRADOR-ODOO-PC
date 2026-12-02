@@ -3695,12 +3695,15 @@
         const total = Object.keys(vendasDados).length;
         const todos = document.getElementById('vendasSelTodos');
         if (todos) { todos.checked = n > 0 && n === total; todos.indeterminate = n > 0 && n < total; }
-        if (!n) { bar.style.display = 'none'; return; }
+        if (!n) { bar.style.display = 'none'; document.body.style.paddingBottom = ''; return; }
         let aReceber = 0;
         vendasSel.forEach(id => { const d = vendasDados[id]; if (d && !vendaMotivoPag(d)) aReceber += vendaAPagar(d); });
         document.getElementById('vendasSelInfo').textContent = `${n} selecionada${n === 1 ? '' : 's'} · A receber: ${pgFmt(aReceber)}`;
         bar.style.display = 'flex';
+        // reserva espaço no fim da página para a barra não cobrir a última venda
+        document.body.style.paddingBottom = (bar.offsetHeight + 36) + 'px';
     }
+    window.addEventListener('resize', () => { const b = document.getElementById('vendasSelBar'); if (b && b.style.display === 'flex') document.body.style.paddingBottom = (b.offsetHeight + 36) + 'px'; });
     // Última caixinha clicada (ponto de partida do Shift+clique)
     let vendasAncora = null;
     function vendasMarcar(cb, marcado) {
