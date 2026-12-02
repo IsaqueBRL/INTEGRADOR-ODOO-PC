@@ -575,6 +575,7 @@
             <table>
                 <thead>
                     <tr>
+                        <th class="col-sel"><input type="checkbox" id="produtosSelTodos" onclick="produtosSelTodos(this.checked)" title="Selecionar todos os produtos da lista"></th>
                         <th>DESCRIÇÃO</th>
                         <th>CATEGORIA</th>
                         <th>PREÇO VENDA</th>
@@ -585,6 +586,11 @@
                 </thead>
                 <tbody id="resultsProdutos"></tbody>
             </table>
+        </div>
+        <div class="sel-bar" id="produtosSelBar">
+            <span id="produtosSelInfo"></span>
+            <button type="button" class="btn-save" onclick="abrirPrecoLote()">Ajustar preço de venda</button>
+            <button type="button" class="btn-cancel" onclick="produtosSelLimpar()">Limpar seleção</button>
         </div>
     </div>
 
@@ -2131,6 +2137,7 @@
     // Abre a tela de Produtos sem carregar nada: o usuário escolhe os filtros primeiro
     function abrirTelaProdutos() {
         todasCategoriasProduto = null;
+        produtosSel.clear();
         mostrarTela('produtosSection');
         document.getElementById('searchInput').value = '';
         document.getElementById('categoryFilter').value = '';
@@ -2158,6 +2165,7 @@
         if (!query && !categoriaEscolhida) {
             status.innerText = "Escolha uma categoria ou digite a descrição para ver os produtos.";
             results.innerHTML = "";
+            produtosPodarSel();
             return;
         }
 
@@ -2175,7 +2183,8 @@
 
             if (!data.result || data.result.length === 0) {
                 status.innerText = "Nenhum produto encontrado.";
-                results.innerHTML = `<tr><td colspan="6" style="text-align: center; color: #888;">Nenhum produto encontrado</td></tr>`;
+                results.innerHTML = `<tr><td colspan="7" style="text-align: center; color: #888;">Nenhum produto encontrado</td></tr>`;
+                produtosPodarSel();
                 return;
             }
 
@@ -2191,7 +2200,8 @@
                 produtosPorId[prod.id] = prod;
 
                 html += `
-                    <tr>
+                    <tr${produtosSel.has(prod.id) ? ' class="vsel"' : ''}>
+                        <td class="col-sel"><input type="checkbox" data-prod-id="${prod.id}"${produtosSel.has(prod.id) ? ' checked' : ''} onclick="produtosCliqueCaixa(event, this)" title="Shift+clique marca um intervalo" aria-label="Selecionar ${escHtml(prod.name || '')}"></td>
                         <td><strong>${escHtml(prod.name || '-')}</strong></td>
                         <td><span class="category-badge">${escHtml(category)}</span></td>
                         <td class="price-col">R$ ${price.toFixed(2)}</td>
@@ -2204,11 +2214,170 @@
                 `;
             });
             results.innerHTML = html;
+            produtosPodarSel();
         } catch (e) {
             if (reqId !== produtosReqId) return;
             status.innerText = "Erro ao carregar produtos.";
             results.innerHTML = `<tr><td colspan="7" style="text-align: center; color: red;">Erro ao carregar dados</td></tr>`;
         }
+    }
+
+
+    /* ---- SELEÇÃO EM LOTE DE PRODUTOS (ajuste de preço de venda) ---- */
+    const produtosSel = new Set(); // ids dos produtos marcados
+    let produtosAncora = null;
+    function produtosAtualizarBarra() {
+        const bar = document.getElementById('produtosSelBar');
+        if (!bar) return;
+        const n = produtosSel.size;
+        const total = document.querySelectorAll('#resultsProdutos td.col-sel input').length;
+        const todos = document.getElementById('produtosSelTodos');
+        if (todos) { todos.checked = n > 0 && n === total; todos.indeterminate = n > 0 && n < total; }
+        if (!n) { bar.style.display = 'none'; document.body.style.paddingBottom = ''; return; }
+        document.getElementById('produtosSelInfo').textContent = `${n} produto${n === 1 ? '' : 's'} selecionado${n === 1 ? '' : 's'}`;
+        bar.style.display = 'flex';
+        document.body.style.paddingBottom = (bar.offsetHeight + 36) + 'px';
+    }
+    // a lista mudou (nova pesquisa): tira da seleção o que não está mais na tela
+    function produtosPodarSel() {
+        const visiveis = new Set(Array.from(document.querySelectorAll('#resultsProdutos td.col-sel input')).map(c => Number(c.dataset.prodId)));
+        [...produtosSel].forEach(id => { if (!visiveis.has(id)) produtosSel.delete(id); });
+        produtosAncora = null;
+        produtosAtualizarBarra();
+    }
+    function produtosMarcar(cb, marcado) {
+        cb.checked = marcado;
+        const id = Number(cb.dataset.prodId);
+        if (marcado) produtosSel.add(id); else produtosSel.delete(id);
+        const tr = cb.closest('tr');
+        if (tr) tr.classList.toggle('vsel', marcado);
+    }
+    function produtosCaixasVisiveis() {
+        return Array.from(document.querySelectorAll('#resultsProdutos td.col-sel input'))
+            .filter(c => { const tr = c.closest('tr'); return tr && getComputedStyle(tr).display !== 'none'; });
+    }
+    function produtosCliqueCaixa(ev, cb) {
+        const marcado = cb.checked;
+        if (ev.shiftKey && produtosAncora && produtosAncora.isConnected && produtosAncora !== cb) {
+            const caixas = produtosCaixasVisiveis();
+            const a = caixas.indexOf(produtosAncora), b = caixas.indexOf(cb);
+            if (a !== -1 && b !== -1) {
+                for (let i = Math.min(a, b); i <= Math.max(a, b); i++) produtosMarcar(caixas[i], marcado);
+                if (window.getSelection) window.getSelection().removeAllRanges();
+                produtosAncora = cb;
+                produtosAtualizarBarra();
+                return;
+            }
+        }
+        produtosMarcar(cb, marcado);
+        produtosAncora = cb;
+        produtosAtualizarBarra();
+    }
+    function produtosSelTodos(marcado) {
+        produtosCaixasVisiveis().forEach(cb => produtosMarcar(cb, marcado));
+        produtosAncora = null;
+        produtosAtualizarBarra();
+    }
+    function produtosSelLimpar() {
+        produtosSelTodos(false);
+        produtosSel.clear();
+        produtosAtualizarBarra();
+    }
+
+    // ---- ajustar preço de venda em lote ----
+    let precoLoteItens = [];
+    function precoLoteNovo(atual, modo, v) {
+        let n;
+        if (modo === 'pct_mais') n = atual * (1 + v / 100);
+        else if (modo === 'pct_menos') n = atual * (1 - v / 100);
+        else if (modo === 'val_mais') n = atual + v;
+        else if (modo === 'val_menos') n = atual - v;
+        else n = v; // definir novo preço
+        return Math.round(n * 100) / 100;
+    }
+    function abrirPrecoLote() {
+        precoLoteItens = [...produtosSel].map(id => produtosPorId[id]).filter(Boolean);
+        if (!precoLoteItens.length) { alert('Nenhum produto selecionado.'); return; }
+        const n = precoLoteItens.length;
+        loteCtx = null;
+        loteAbrir('Ajustar preço de venda',
+            `<p style="font-size:14px;margin-bottom:8px;">O preço de venda de <strong>${n}</strong> produto${n === 1 ? '' : 's'} será ajustado:</p>` +
+            `<div style="display:flex;gap:8px;flex-wrap:wrap;">` +
+            `<div style="flex:1;min-width:190px;"><label>Como ajustar</label><select id="precoLoteModo" onchange="precoLotePrever()">` +
+            `<option value="pct_mais">Aumentar em %</option><option value="pct_menos">Diminuir em %</option>` +
+            `<option value="val_mais">Somar valor (R$)</option><option value="val_menos">Subtrair valor (R$)</option>` +
+            `<option value="fixo">Definir novo preço (R$)</option></select></div>` +
+            `<div style="flex:1;min-width:120px;"><label id="precoLoteRotulo">Valor</label><input type="number" id="precoLoteValor" min="0" step="0.01" inputmode="decimal" oninput="precoLotePrever()"></div></div>` +
+            `<div class="lote-lista" style="margin-top:10px;"><table><thead><tr><th>PRODUTO</th><th class="num">ATUAL</th><th class="num">NOVO</th></tr></thead><tbody id="precoLoteLinhas"></tbody></table></div>` +
+            `<div id="precoLoteAviso" class="lote-pular" style="display:none;"></div>`,
+            `<button class="btn-cancel" onclick="loteFechar()">Cancelar</button><button class="btn-save" id="btnPrecoLote" onclick="confirmarPrecoLote()">Aplicar novos preços</button>`);
+        precoLotePrever();
+        setTimeout(() => { const i = document.getElementById('precoLoteValor'); if (i) i.focus(); }, 50);
+    }
+    function precoLotePrever() {
+        const modo = document.getElementById('precoLoteModo').value;
+        const raw = document.getElementById('precoLoteValor').value;
+        const v = Number(raw);
+        const valido = raw !== '' && v >= 0;
+        document.getElementById('precoLoteRotulo').textContent = modo.startsWith('pct') ? 'Percentual (%)' : 'Valor (R$)';
+        let invalidos = 0, iguais = 0;
+        document.getElementById('precoLoteLinhas').innerHTML = precoLoteItens.map(p => {
+            const atual = Number(p.list_price) || 0;
+            const novo = valido ? precoLoteNovo(atual, modo, v) : null;
+            p._novo = novo;
+            let cel = '—', cor = '';
+            if (novo !== null) {
+                if (novo < 0) { invalidos++; cel = 'negativo'; cor = 'color:#c62828;'; }
+                else { if (Math.abs(novo - atual) < 0.005) iguais++; cel = pgFmt(novo); cor = novo > atual ? 'color:#2e7d32;' : (novo < atual ? 'color:#c62828;' : ''); }
+            }
+            return `<tr><td>${escHtml(p.name || '-')}</td><td class="num">${pgFmt(atual)}</td><td class="num"><strong style="${cor}">${cel}</strong></td></tr>`;
+        }).join('');
+        const av = document.getElementById('precoLoteAviso');
+        const msgs = [];
+        if (invalidos) msgs.push(`${invalidos} produto${invalidos === 1 ? '' : 's'} ficaria${invalidos === 1 ? '' : 'm'} com preço negativo e ${invalidos === 1 ? 'será pulado' : 'serão pulados'}.`);
+        if (iguais) msgs.push(`${iguais} produto${iguais === 1 ? '' : 's'} não ${iguais === 1 ? 'muda' : 'mudam'} de preço.`);
+        av.style.display = msgs.length ? 'block' : 'none';
+        av.textContent = msgs.join(' ');
+    }
+    async function confirmarPrecoLote() {
+        if (loteRodando) return;
+        const raw = document.getElementById('precoLoteValor').value;
+        if (raw === '' || !(Number(raw) >= 0)) return alert('Informe o valor do ajuste (a partir de zero).');
+        precoLotePrever();
+        const alvos = precoLoteItens.filter(p => p._novo !== null && p._novo >= 0 && Math.abs(p._novo - (Number(p.list_price) || 0)) >= 0.005);
+        if (!alvos.length) return alert('Nenhum produto teria o preço alterado com esse ajuste.');
+        loteRodando = true;
+        const btn = document.getElementById('btnPrecoLote');
+        btn.disabled = true;
+        const resultados = [];
+        try {
+            for (let i = 0; i < alvos.length; i++) {
+                const p = alvos[i];
+                btn.textContent = `Processando ${i + 1} de ${alvos.length}...`;
+                try {
+                    const j = await lotePost({ action: 'update_product', product_id: p.id, list_price: p._novo });
+                    resultados.push(j.success ? { p, ok: true, msg: `${pgFmt(Number(p.list_price) || 0)} → ${pgFmt(p._novo)}` } : { p, ok: false, msg: j.error || 'Não foi possível alterar.' });
+                } catch (e) {
+                    resultados.push({ p, ok: false, msg: 'Erro de conexão (confira o produto).' });
+                }
+            }
+        } finally {
+            loteRodando = false;
+        }
+        const feitos = resultados.filter(r => r.ok).length, falhas = resultados.length - feitos;
+        const linhas = resultados.map(r => r.ok
+            ? `<li class="ok">✓ ${escHtml(r.p.name)} — ${escHtml(r.msg)}</li>`
+            : `<li class="erro">✗ ${escHtml(r.p.name)} — ${escHtml(r.msg)}</li>`).join('');
+        loteAbrir('Preços ajustados',
+            `<p style="margin-bottom:8px;font-size:14px;"><strong>${feitos}</strong> produto${feitos === 1 ? '' : 's'} atualizado${feitos === 1 ? '' : 's'}` +
+            (falhas ? `, <strong style="color:#c62828">${falhas}</strong> com erro` : '') + '.</p>' +
+            `<div class="lote-lista"><ul class="lote-res" style="padding:4px 10px;margin:0;">${linhas}</ul></div>`,
+            `<button class="btn-save" onclick="precoLoteFechar()">Fechar</button>`);
+    }
+    function precoLoteFechar() {
+        document.getElementById('loteModal').style.display = 'none';
+        produtosSelLimpar();
+        buscarProdutos();
     }
 
     let todasCategoriasProduto = null;
