@@ -557,6 +557,7 @@
     <div id="produtosSection" class="view-section">
         <div class="top-nav">
             <button class="btn-back" onclick="mostrarTela('homeSection')">← Voltar</button>
+            <button class="btn-save" type="button" onclick="abrirPromocoes()" title="Promoções de preço com data para começar e terminar">Promoções</button>
             <h2>Gestão de Produtos</h2>
         </div>
 
@@ -590,6 +591,7 @@
         <div class="sel-bar" id="produtosSelBar">
             <span id="produtosSelInfo"></span>
             <button type="button" class="btn-save" onclick="abrirPrecoLote()">Ajustar preço de venda</button>
+            <button type="button" class="btn-save" style="background:#1976d2;" onclick="abrirNovaPromocao()" title="Altera o preço só por um período e depois volta ao original">Agendar promoção</button>
             <button type="button" class="btn-cancel" onclick="produtosSelLimpar()">Limpar seleção</button>
         </div>
     </div>
@@ -2374,6 +2376,144 @@
             `<div class="lote-lista"><ul class="lote-res" style="padding:4px 10px;margin:0;">${linhas}</ul></div>`,
             `<button class="btn-save" onclick="precoLoteFechar()">Fechar</button>`);
     }
+
+    /* ---- PROMOÇÕES DE PREÇO COM PERÍODO ---- */
+    const PROMO_TIPOS = [['pct_mais', 'Aumentar em %'], ['pct_menos', 'Diminuir em %'], ['val_mais', 'Somar valor (R$)'], ['val_menos', 'Subtrair valor (R$)'], ['fixo', 'Definir preço (R$)']];
+    const promoStatusTxt = { agendada: 'Agendada', ativa: 'Em andamento', encerrada: 'Encerrada', cancelada: 'Cancelada' };
+    const promoStatusCor = { agendada: '#1976d2', ativa: '#2e7d32', encerrada: '#757575', cancelada: '#c62828' };
+    let promoItens = [];
+    let promoLista = [];
+    function promoTipoTxt(modo, valor) {
+        const v = Number(valor) || 0;
+        if (modo === 'pct_mais') return '+' + v + '%';
+        if (modo === 'pct_menos') return '−' + v + '%';
+        if (modo === 'val_mais') return '+' + pgFmt(v);
+        if (modo === 'val_menos') return '−' + pgFmt(v);
+        return 'preço ' + pgFmt(v);
+    }
+    async function abrirPromocoes() {
+        loteAbrir('Promoções de preço', '<p style="text-align:center;color:#666;">Carregando...</p>', `<button class="btn-cancel" onclick="loteFechar()">Fechar</button>`);
+        const j = await lotePost({ action: 'get_promotions' }).catch(() => ({ error: 'Erro de conexão.' }));
+        if (!j.result) { loteAbrir('Promoções de preço', `<p style="color:#c62828;">${escHtml(j.error || 'Não foi possível carregar.')}</p>`, `<button class="btn-cancel" onclick="loteFechar()">Fechar</button>`); return; }
+        promoLista = j.result;
+        if (document.getElementById('produtosSection').style.display !== 'none') buscarProdutos(); // preços podem ter mudado
+        const linhas = promoLista.map(pr => {
+            const podeCancelar = pr.status === 'agendada' || pr.status === 'ativa';
+            return `<tr><td><strong>${escHtml(pr.nome)}</strong><br><span style="font-size:12px;color:#666;">${pr.itens.length} produto${pr.itens.length === 1 ? '' : 's'} · ${escHtml(formatarDataISO(pr.inicio))} a ${escHtml(formatarDataISO(pr.fim))}</span></td>` +
+                `<td><span style="font-weight:700;color:${promoStatusCor[pr.status] || '#333'};">${promoStatusTxt[pr.status] || escHtml(pr.status)}</span></td>` +
+                `<td style="white-space:nowrap;text-align:right;"><button class="btn-edit" onclick="detalhePromocao('${escHtml(pr.id)}')">Ver</button>` +
+                (podeCancelar ? ` <button class="btn-cancel" style="padding:4px 10px;" onclick="cancelarPromocao('${escHtml(pr.id)}')">Cancelar</button>` : '') + `</td></tr>`;
+        }).join('');
+        loteAbrir('Promoções de preço',
+            (promoLista.length
+                ? `<div class="lote-lista" style="max-height:340px;"><table><thead><tr><th>PROMOÇÃO</th><th>SITUAÇÃO</th><th></th></tr></thead><tbody>${linhas}</tbody></table></div>`
+                : '<p style="font-size:14px;color:#666;">Nenhuma promoção ainda.</p>') +
+            `<p style="font-size:12px;color:#666;margin-top:8px;">Para criar uma: marque os produtos na lista e use "Agendar promoção". O preço é aplicado no 1º dia e volta ao original no dia seguinte ao último, automaticamente.</p>`,
+            `<button class="btn-cancel" onclick="loteFechar()">Fechar</button>`);
+    }
+    function detalhePromocao(id) {
+        const pr = promoLista.find(x => x.id === id);
+        if (!pr) return;
+        const linhas = pr.itens.map(i => {
+            let preco = '—';
+            if (i.aplicado) preco = `${pgFmt(i.orig)} → <strong>${pgFmt(i.novo)}</strong>`;
+            return `<tr><td>${escHtml(i.name)}<br><span style="font-size:12px;color:#666;">${escHtml(promoTipoTxt(pr.modo, i.valor))}${i.nota ? ' · ' + escHtml(i.nota) : ''}</span></td><td class="num">${preco}</td></tr>`;
+        }).join('');
+        loteAbrir(pr.nome,
+            `<p style="font-size:14px;margin-bottom:6px;">${escHtml(formatarDataISO(pr.inicio))} a ${escHtml(formatarDataISO(pr.fim))} · <strong style="color:${promoStatusCor[pr.status] || '#333'};">${promoStatusTxt[pr.status] || escHtml(pr.status)}</strong></p>` +
+            (pr.nota ? `<div class="lote-pular">${escHtml(pr.nota)}</div>` : '') +
+            `<div class="lote-lista"><table><thead><tr><th>PRODUTO</th><th class="num">PREÇO</th></tr></thead><tbody>${linhas}</tbody></table></div>` +
+            (pr.status === 'agendada' ? '<p style="font-size:12px;color:#666;margin-top:8px;">O preço original é o do cadastro no dia em que a promoção começar.</p>' : ''),
+            `<button class="btn-cancel" onclick="abrirPromocoes()">← Promoções</button>`);
+    }
+    async function cancelarPromocao(id) {
+        const pr = promoLista.find(x => x.id === id);
+        if (!pr) return;
+        const ok = await mostrarConfirmacao(pr.status === 'ativa' ? `Cancelar "${pr.nome}"? Os preços voltam agora ao original.` : `Cancelar "${pr.nome}"? Ela ainda não começou, nenhum preço será alterado.`, 'Cancelar promoção?');
+        if (!ok) return;
+        const j = await lotePost({ action: 'cancel_promotion', id }).catch(() => ({ error: 'Erro de conexão.' }));
+        if (!j.success) alert(j.error || 'Não foi possível cancelar.');
+        abrirPromocoes();
+    }
+    function abrirNovaPromocao() {
+        promoItens = [...produtosSel].map(id => produtosPorId[id]).filter(Boolean);
+        if (!promoItens.length) { alert('Marque na lista os produtos da promoção.'); return; }
+        loteCtx = null;
+        const n = promoItens.length;
+        loteAbrir('Agendar promoção',
+            `<p style="font-size:14px;margin-bottom:8px;"><strong>${n}</strong> produto${n === 1 ? '' : 's'}. O preço muda só no período escolhido e depois volta ao original, sozinho.</p>` +
+            `<label>Nome da promoção</label><input type="text" id="promoNome" placeholder="Ex.: Natal" maxlength="80">` +
+            `<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px;"><div style="flex:1;min-width:140px;"><label>Começa em</label><input type="date" id="promoInicio" value="${hojeISO()}"></div>` +
+            `<div style="flex:1;min-width:140px;"><label>Último dia</label><input type="date" id="promoFim"></div></div>` +
+            `<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px;"><div style="flex:1;min-width:150px;"><label>Aplicação</label><select id="promoApl" onchange="promoMontar()"><option value="massa">Mesmo valor para todos</option><option value="individual">Valor de cada produto</option></select></div>` +
+            `<div style="flex:1;min-width:150px;"><label>Tipo de ajuste</label><select id="promoModo" onchange="promoMontar()">${PROMO_TIPOS.map(t => `<option value="${t[0]}">${t[1]}</option>`).join('')}</select></div>` +
+            `<div style="flex:1;min-width:110px;" id="promoValorBox"><label id="promoRotulo">Valor</label><input type="number" id="promoValor" min="0" step="0.01" inputmode="decimal" oninput="promoPrever()"></div></div>` +
+            `<div class="lote-lista" style="margin-top:10px;"><table><thead><tr><th>PRODUTO</th><th class="num">ATUAL</th><th class="num" id="promoColValor" style="display:none;">VALOR</th><th class="num">NA PROMOÇÃO</th></tr></thead><tbody id="promoLinhas"></tbody></table></div>` +
+            `<div id="promoAviso" class="lote-pular" style="display:none;"></div>`,
+            `<button class="btn-cancel" onclick="loteFechar()">Cancelar</button><button class="btn-save" id="btnPromo" onclick="confirmarPromocao()">Agendar</button>`);
+        promoMontar();
+    }
+    function promoValorDe(i) {
+        const ind = document.getElementById('promoApl').value === 'individual';
+        const raw = ind ? (document.getElementById('promoIn' + i.id) || {}).value : document.getElementById('promoValor').value;
+        return raw === '' || raw === undefined ? null : Number(raw);
+    }
+    function promoMontar() {
+        const ind = document.getElementById('promoApl').value === 'individual';
+        document.getElementById('promoValorBox').style.display = ind ? 'none' : '';
+        document.getElementById('promoColValor').style.display = ind ? '' : 'none';
+        const modo = document.getElementById('promoModo').value;
+        document.getElementById('promoRotulo').textContent = modo.startsWith('pct') ? 'Percentual (%)' : 'Valor (R$)';
+        const guardados = {}; promoItens.forEach(i => { const el = document.getElementById('promoIn' + i.id); if (el) guardados[i.id] = el.value; });
+        document.getElementById('promoLinhas').innerHTML = promoItens.map(i =>
+            `<tr><td>${escHtml(i.name || '-')}</td><td class="num">${pgFmt(i.list_price)}</td>` +
+            (ind ? `<td class="num"><input type="number" id="promoIn${i.id}" min="0" step="0.01" inputmode="decimal" style="width:80px;padding:4px;" value="${escHtml(guardados[i.id] || '')}" oninput="promoPrever()"></td>` : '') +
+            `<td class="num" id="promoNovo${i.id}">—</td></tr>`).join('');
+        promoPrever();
+    }
+    function promoPrever() {
+        const modo = document.getElementById('promoModo').value;
+        let neg = 0;
+        promoItens.forEach(i => {
+            const v = promoValorDe(i), cel = document.getElementById('promoNovo' + i.id);
+            if (!cel) return;
+            if (v === null || !(v >= 0)) { cel.innerHTML = '—'; return; }
+            const novo = precoLoteNovo(Number(i.list_price) || 0, modo, v);
+            if (novo < 0) { neg++; cel.innerHTML = '<strong style="color:#c62828;">negativo</strong>'; return; }
+            const at = Number(i.list_price) || 0;
+            cel.innerHTML = `<strong style="color:${novo > at ? '#2e7d32' : (novo < at ? '#c62828' : '#333')};">${pgFmt(novo)}</strong>`;
+        });
+        const av = document.getElementById('promoAviso');
+        av.style.display = neg ? 'block' : 'none';
+        av.textContent = neg ? `${neg} produto${neg === 1 ? '' : 's'} ficaria${neg === 1 ? '' : 'm'} com preço negativo. Ajuste o valor.` : '';
+    }
+    async function confirmarPromocao() {
+        if (loteRodando) return;
+        const inicio = document.getElementById('promoInicio').value, fim = document.getElementById('promoFim').value;
+        if (!inicio || !fim) return alert('Informe quando a promoção começa e o último dia.');
+        if (fim < inicio) return alert('O último dia não pode ser antes do início.');
+        const modo = document.getElementById('promoModo').value;
+        const itens = [];
+        for (const i of promoItens) {
+            const v = promoValorDe(i);
+            if (v === null || !(v >= 0)) return alert('Informe o valor do ajuste' + (document.getElementById('promoApl').value === 'individual' ? ' de todos os produtos' : '') + ' (a partir de zero).');
+            if (precoLoteNovo(Number(i.list_price) || 0, modo, v) < 0) return alert('"' + i.name + '" ficaria com preço negativo. Ajuste o valor.');
+            itens.push({ id: i.id, valor: v });
+        }
+        const btn = document.getElementById('btnPromo');
+        btn.disabled = true; btn.textContent = 'Agendando...';
+        const j = await lotePost({ action: 'create_promotion', nome: document.getElementById('promoNome').value, inicio, fim, modo, itens }).catch(() => ({ error: 'Erro de conexão. Confira em "Promoções" se foi criada.' }));
+        if (!j.success) { btn.disabled = false; btn.textContent = 'Agendar'; return alert(j.error || 'Não foi possível agendar.'); }
+        const pr = j.promocao;
+        produtosSelLimpar();
+        buscarProdutos();
+        loteAbrir('Promoção agendada',
+            `<p style="font-size:14px;"><strong>${escHtml(pr.nome)}</strong>: ${escHtml(formatarDataISO(pr.inicio))} a ${escHtml(formatarDataISO(pr.fim))}.</p>` +
+            `<p style="font-size:14px;margin-top:6px;">${pr.status === 'ativa' ? 'Já começou: os preços novos estão valendo agora. Eles voltam ao original no dia seguinte ao último dia.' : 'Os preços mudam sozinhos no 1º dia e voltam ao original no dia seguinte ao último.'}</p>` +
+            `<p style="font-size:12px;color:#666;margin-top:6px;">Se você editar o preço direto no cadastro do produto durante a promoção, esse valor passa a ser o original e não é alterado no fim.</p>`,
+            `<button class="btn-save" onclick="loteFechar()">Fechar</button><button class="btn-cancel" onclick="abrirPromocoes()">Ver promoções</button>`);
+    }
+
     function precoLoteFechar() {
         document.getElementById('loteModal').style.display = 'none';
         produtosSelLimpar();

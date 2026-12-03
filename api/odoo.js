@@ -298,6 +298,118 @@ async function estoquePorProduto(rootLoc) {
     return porProduto;
 }
 
+
+// =====================================================================
+// PROMOÇÕES DE PREÇO COM DATA (aplica no início e devolve o preço original no fim)
+// =====================================================================
+// As promoções ficam guardadas no próprio Odoo (parâmetro do sistema "deuris.promocoes", em JSON).
+// Regra de ouro: o preço cadastrado no produto é sempre o "original". Se alguém editar o preço direto no cadastro
+// durante a promoção, esse valor passa a ser o original e o sistema NÃO o sobrescreve no fim.
+const PROMO_CHAVE = "deuris.promocoes";
+const PROMO_TZ = process.env.PROMO_TZ || "America/Manaus";
+const PROMO_MODOS = new Set(["pct_mais", "pct_menos", "val_mais", "val_menos", "fixo"]);
+const promoHoje = () => new Intl.DateTimeFormat("en-CA", { timeZone: PROMO_TZ, year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
+const promoCalc = (atual, modo, v) => {
+    atual = Number(atual) || 0; v = Number(v) || 0;
+    let n;
+    if (modo === "pct_mais") n = atual * (1 + v / 100);
+    else if (modo === "pct_menos") n = atual * (1 - v / 100);
+    else if (modo === "val_mais") n = atual + v;
+    else if (modo === "val_menos") n = atual - v;
+    else n = v;
+    return Math.round(n * 100) / 100;
+};
+const promoIgual = (a, b) => Math.abs(Number(a) - Number(b)) < 0.005;
+
+async function promoLer() {
+    try {
+        const t = await execute("ir.config_parameter", "get_param", [PROMO_CHAVE]);
+        const arr = t ? JSON.parse(t) : [];
+        return Array.isArray(arr) ? arr : [];
+    } catch (e) { return []; }
+}
+async function promoGravar(lista) {
+    await execute("ir.config_parameter", "set_param", [PROMO_CHAVE, JSON.stringify(lista)]);
+}
+function promoLimparCaches() {
+    for (const k of ["sale_products", "transfer_products", "product_categories"]) _cache.delete(k);
+}
+
+// devolve o preço original dos itens aplicados (só se o preço atual ainda é o da promoção)
+async function promoDevolver(promo, motivo) {
+    const aplicados = promo.itens.filter(i => i.aplicado && !i.devolvido);
+    if (!aplicados.length) return;
+    const atuais = await execute("product.template", "read", [aplicados.map(i => i.id), ["list_price"]]);
+    const porId = {}; (atuais || []).forEach(r => { porId[r.id] = r.list_price; });
+    for (const it of aplicados) {
+        try {
+            if (porId[it.id] === undefined) { it.nota = "produto não encontrado"; it.devolvido = true; continue; }
+            if (promoIgual(porId[it.id], it.novo)) {
+                await execute("product.template", "write", [[it.id], { list_price: it.orig }]);
+                it.nota = "voltou para " + it.orig.toFixed(2);
+            } else {
+                it.nota = "preço foi editado no cadastro (" + Number(porId[it.id]).toFixed(2) + "): mantido";
+            }
+            it.devolvido = true;
+        } catch (e) { it.nota = "erro ao devolver: " + e.message; }
+    }
+    promoLimparCaches();
+}
+
+// aplica o preço promocional nos itens (o preço atual no momento do início é o "original")
+async function promoAplicar(promo, outras) {
+    const ids = promo.itens.filter(i => !i.aplicado && !i.pulado).map(i => i.id);
+    if (!ids.length) return;
+    const atuais = await execute("product.template", "read", [ids, ["list_price"]]);
+    const porId = {}; (atuais || []).forEach(r => { porId[r.id] = r.list_price; });
+    const emOutra = new Set();
+    outras.forEach(o => { if (o.status === "ativa") o.itens.forEach(i => { if (i.aplicado && !i.devolvido) emOutra.add(i.id); }); });
+    for (const it of promo.itens) {
+        if (it.aplicado || it.pulado) continue;
+        try {
+            if (porId[it.id] === undefined) { it.pulado = true; it.nota = "produto não encontrado"; continue; }
+            if (emOutra.has(it.id)) { it.pulado = true; it.nota = "já está em outra promoção ativa"; continue; }
+            const novo = promoCalc(porId[it.id], promo.modo, it.valor);
+            if (!(novo >= 0)) { it.pulado = true; it.nota = "preço ficaria negativo"; continue; }
+            it.orig = Number(porId[it.id]);
+            it.novo = novo;
+            await execute("product.template", "write", [[it.id], { list_price: novo }]);
+            it.aplicado = true;
+            it.nota = "";
+        } catch (e) { it.pulado = true; it.nota = "erro ao aplicar: " + e.message; }
+    }
+    promoLimparCaches();
+}
+
+let promoRodando = null;
+// confere as datas e aplica/devolve o que for preciso. É seguro chamar várias vezes (só age quando a data pede).
+function processarPromocoes() {
+    if (promoRodando) return promoRodando;
+    promoRodando = (async () => {
+        const hoje = promoHoje();
+        const lista = await promoLer();
+        let mudou = false;
+        // 1º as que terminam (assim uma promoção que começa no dia seguinte a outra encontra os preços já devolvidos)
+        for (const pr of lista) {
+            if (pr.status === "ativa" && hoje > pr.fim) {
+                await promoDevolver(pr); pr.status = "encerrada"; pr.encerradaEm = hoje; mudou = true; await promoGravar(lista);
+            } else if (pr.status === "agendada" && hoje > pr.fim) {
+                pr.status = "encerrada"; pr.encerradaEm = hoje; pr.nota = "o período passou sem a promoção ser aplicada"; mudou = true; await promoGravar(lista);
+            }
+        }
+        for (const pr of lista) {
+            if (pr.status === "agendada" && hoje >= pr.inicio && hoje <= pr.fim) {
+                pr.status = "ativa"; pr.iniciadaEm = hoje;
+                await promoGravar(lista); // marca antes de mexer nos preços (evita aplicar duas vezes)
+                await promoAplicar(pr, lista.filter(o => o !== pr));
+                mudou = true; await promoGravar(lista);
+            }
+        }
+        return { lista, mudou };
+    })().finally(() => { promoRodando = null; });
+    return promoRodando;
+}
+
 // mais tempo para a função na Vercel (a 1ª chamada "fria" + login no Odoo + consultas podia estourar o limite e devolver uma página HTML de erro)
 export const config = { maxDuration: 30 };
 
@@ -312,6 +424,18 @@ export default async function handler(req, res) {
 
     if (req.method === 'OPTIONS') {
         return res.status(200).end();
+    }
+
+    // Tarefa agendada da Vercel (vercel.json): roda todo dia e aplica/devolve os preços das promoções
+    if (req.method === 'GET' && req.query && req.query.cron === 'promocoes') {
+        const segredo = process.env.CRON_SECRET;
+        if (segredo && req.headers['authorization'] !== 'Bearer ' + segredo) return res.status(401).json({ error: 'não autorizado' });
+        try {
+            const r = await processarPromocoes();
+            return res.status(200).json({ ok: true, hoje: promoHoje(), promocoes: r.lista.length, mudou: r.mudou });
+        } catch (e) {
+            return res.status(500).json({ error: e.message });
+        }
     }
 
     // Falta alguma credencial na Vercel: avisa com clareza em vez de falhar de forma misteriosa
@@ -1381,6 +1505,73 @@ export default async function handler(req, res) {
                 .map(pr => ({ ...pr, stock_qty: qtyByProduct[pr.id] }))
                 .sort((a, b) => (a.display_name || "").localeCompare(b.display_name || "", "pt-BR"));
             return res.status(200).json({ products: list });
+        }
+
+        // AÇÃO: LISTAR PROMOÇÕES (antes confere as datas: se alguma começou ou terminou, já aplica/devolve)
+        if (action === "get_promotions") {
+            let r;
+            try { r = await processarPromocoes(); } catch (e) { r = { lista: await promoLer() }; }
+            const lista = r.lista.slice().sort((a, b) => String(b.inicio).localeCompare(String(a.inicio)));
+            return res.status(200).json({ result: lista, hoje: promoHoje() });
+        }
+
+        // AÇÃO: CRIAR PROMOÇÃO
+        if (action === "create_promotion") {
+            const modo = String(body.modo || "");
+            if (!PROMO_MODOS.has(modo)) return res.status(400).json({ error: "Tipo de ajuste inválido." });
+            const re = /^\d{4}-\d{2}-\d{2}$/;
+            const inicio = String(body.inicio || ""), fim = String(body.fim || "");
+            if (!re.test(inicio) || !re.test(fim)) return res.status(400).json({ error: "Informe as datas de início e de fim." });
+            if (fim < inicio) return res.status(400).json({ error: "A data final não pode ser antes da inicial." });
+            if (fim < promoHoje()) return res.status(400).json({ error: "O período já passou." });
+            const entrada = Array.isArray(body.itens) ? body.itens : [];
+            if (!entrada.length) return res.status(400).json({ error: "Escolha ao menos um produto." });
+            const vistos = new Set();
+            const itensIn = [];
+            for (const x of entrada) {
+                const id = Number(x && x.id), valor = Number(x && x.valor);
+                if (!id || vistos.has(id)) continue;
+                if (!(valor >= 0) || x.valor === "" || x.valor === null) return res.status(400).json({ error: "Informe o valor do ajuste de todos os produtos (a partir de zero)." });
+                vistos.add(id); itensIn.push({ id, valor });
+            }
+            const prods = await execute("product.template", "read", [itensIn.map(i => i.id), ["name", "list_price"]]);
+            const info = {}; (prods || []).forEach(r => { info[r.id] = r; });
+            const itens = [];
+            for (const i of itensIn) {
+                const pr = info[i.id];
+                if (!pr) return res.status(400).json({ error: "Produto não encontrado (id " + i.id + ")." });
+                if (promoCalc(pr.list_price, modo, i.valor) < 0) return res.status(400).json({ error: "\"" + pr.name + "\" ficaria com preço negativo. Ajuste o valor." });
+                itens.push({ id: i.id, name: pr.name, valor: i.valor });
+            }
+            const lista = await promoLer();
+            // o mesmo produto não pode estar em duas promoções que se cruzam no tempo
+            const conflitos = [];
+            lista.filter(o => (o.status === "agendada" || o.status === "ativa") && o.inicio <= fim && o.fim >= inicio).forEach(o => {
+                o.itens.forEach(oi => { if (!oi.pulado && vistos.has(oi.id)) conflitos.push(oi.name + " (" + o.nome + ")"); });
+            });
+            if (conflitos.length) return res.status(400).json({ error: "Estes produtos já estão em outra promoção nesse período: " + conflitos.slice(0, 5).join(", ") + (conflitos.length > 5 ? " e mais " + (conflitos.length - 5) : "") + "." });
+            const nova = {
+                id: crypto.randomBytes(6).toString("hex"),
+                nome: String(body.nome || "").trim().slice(0, 80) || "Promoção",
+                inicio, fim, modo, status: "agendada", criadaEm: promoHoje(), itens
+            };
+            lista.push(nova);
+            await promoGravar(lista);
+            const r = await processarPromocoes(); // se começa hoje, já aplica
+            const salva = r.lista.find(x => x.id === nova.id) || nova;
+            return res.status(200).json({ success: true, promocao: salva });
+        }
+
+        // AÇÃO: CANCELAR PROMOÇÃO (se já estava valendo, devolve os preços)
+        if (action === "cancel_promotion") {
+            const lista = await promoLer();
+            const pr = lista.find(x => x.id === String(body.id || ""));
+            if (!pr) return res.status(404).json({ error: "Promoção não encontrada." });
+            if (pr.status !== "agendada" && pr.status !== "ativa") return res.status(400).json({ error: "Esta promoção já está encerrada." });
+            if (pr.status === "ativa") await promoDevolver(pr);
+            pr.status = "cancelada"; pr.encerradaEm = promoHoje();
+            await promoGravar(lista);
+            return res.status(200).json({ success: true, promocao: pr });
         }
 
         // AÇÃO: ATUALIZAR PRODUTO
