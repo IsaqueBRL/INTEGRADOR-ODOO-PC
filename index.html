@@ -2288,6 +2288,25 @@
 
     // ---- ajustar preço de venda em lote ----
     let precoLoteItens = [];
+    // Variação (%) em relação ao preço atual, markup (preço ÷ custo, igual aos relatórios) e margem ((preço − custo) ÷ preço)
+    function precoInfo(atual, novo, custo) {
+        atual = Number(atual) || 0; custo = Number(custo) || 0;
+        const f = (n, d = 2) => n.toLocaleString('pt-BR', { minimumFractionDigits: d, maximumFractionDigits: d });
+        let variacao = '—', vcor = '#333';
+        if (atual > 0) {
+            const v = (novo / atual - 1) * 100;
+            if (Math.abs(v) < 0.005) variacao = '0%';
+            else { variacao = (v > 0 ? '+' : '−') + f(Math.abs(v)) + '%'; vcor = v > 0 ? '#2e7d32' : '#c62828'; }
+        }
+        const temCusto = custo > 0;
+        const markup = temCusto && novo > 0 ? f(novo / custo) : '—';
+        const margem = novo > 0 && temCusto ? (novo - custo) / novo * 100 : null;
+        const mcor = margem !== null && margem < 0 ? '#c62828' : '#333';
+        return { variacao, vcor, markup, margem: margem === null ? '—' : f(margem, 1) + '%', mcor };
+    }
+    const PRECO_TH = '<th class="num">VARIAÇÃO</th><th class="num">MARKUP</th><th class="num">MARGEM</th>';
+    const precoCelulas = i => i === null ? '<td class="num">—</td><td class="num">—</td><td class="num">—</td>'
+        : `<td class="num" style="color:${i.vcor};font-weight:600;">${i.variacao}</td><td class="num">${i.markup}</td><td class="num" style="color:${i.mcor};">${i.margem}</td>`;
     function precoLoteNovo(atual, modo, v) {
         let n;
         if (modo === 'pct_mais') n = atual * (1 + v / 100);
@@ -2310,9 +2329,10 @@
             `<option value="val_mais">Somar valor (R$)</option><option value="val_menos">Subtrair valor (R$)</option>` +
             `<option value="fixo">Definir novo preço (R$)</option></select></div>` +
             `<div style="flex:1;min-width:120px;"><label id="precoLoteRotulo">Valor</label><input type="number" id="precoLoteValor" min="0" step="0.01" inputmode="decimal" oninput="precoLotePrever()"></div></div>` +
-            `<div class="lote-lista" style="margin-top:10px;"><table><thead><tr><th>PRODUTO</th><th class="num">ATUAL</th><th class="num">NOVO</th></tr></thead><tbody id="precoLoteLinhas"></tbody></table></div>` +
-            `<div id="precoLoteAviso" class="lote-pular" style="display:none;"></div>`,
-            `<button class="btn-cancel" onclick="loteFechar()">Cancelar</button><button class="btn-save" id="btnPrecoLote" onclick="confirmarPrecoLote()">Aplicar novos preços</button>`);
+            `<div class="lote-lista" style="margin-top:10px;"><table><thead><tr><th>PRODUTO</th><th class="num">ATUAL</th><th class="num">NOVO</th>${PRECO_TH}</tr></thead><tbody id="precoLoteLinhas"></tbody></table></div>` +
+            `<div id="precoLoteAviso" class="lote-pular" style="display:none;"></div>` +
+            `<p style="font-size:12px;color:#666;margin-top:6px;">Variação = diferença para o preço atual · Markup = preço ÷ custo · Margem = (preço − custo) ÷ preço.</p>`,
+            `<button class="btn-cancel" onclick="loteFechar()">Cancelar</button><button class="btn-save" id="btnPrecoLote" onclick="confirmarPrecoLote()">Aplicar novos preços</button>`, 760);
         precoLotePrever();
         setTimeout(() => { const i = document.getElementById('precoLoteValor'); if (i) i.focus(); }, 50);
     }
@@ -2332,7 +2352,8 @@
                 if (novo < 0) { invalidos++; cel = 'negativo'; cor = 'color:#c62828;'; }
                 else { if (Math.abs(novo - atual) < 0.005) iguais++; cel = pgFmt(novo); cor = novo > atual ? 'color:#2e7d32;' : (novo < atual ? 'color:#c62828;' : ''); }
             }
-            return `<tr><td>${escHtml(p.name || '-')}</td><td class="num">${pgFmt(atual)}</td><td class="num"><strong style="${cor}">${cel}</strong></td></tr>`;
+            const info = novo !== null && novo >= 0 ? precoInfo(atual, novo, p.standard_price) : null;
+            return `<tr><td>${escHtml(p.name || '-')}</td><td class="num">${pgFmt(atual)}</td><td class="num"><strong style="${cor}">${cel}</strong></td>${precoCelulas(info)}</tr>`;
         }).join('');
         const av = document.getElementById('precoLoteAviso');
         const msgs = [];
@@ -2448,9 +2469,10 @@
             `<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px;"><div style="flex:1;min-width:150px;"><label>Aplicação</label><select id="promoApl" onchange="promoMontar()"><option value="massa">Mesmo valor para todos</option><option value="individual">Valor de cada produto</option></select></div>` +
             `<div style="flex:1;min-width:150px;"><label>Tipo de ajuste</label><select id="promoModo" onchange="promoMontar()">${PROMO_TIPOS.map(t => `<option value="${t[0]}">${t[1]}</option>`).join('')}</select></div>` +
             `<div style="flex:1;min-width:110px;" id="promoValorBox"><label id="promoRotulo">Valor</label><input type="number" id="promoValor" min="0" step="0.01" inputmode="decimal" oninput="promoPrever()"></div></div>` +
-            `<div class="lote-lista" style="margin-top:10px;"><table><thead><tr><th>PRODUTO</th><th class="num">ATUAL</th><th class="num" id="promoColValor" style="display:none;">VALOR</th><th class="num">NA PROMOÇÃO</th></tr></thead><tbody id="promoLinhas"></tbody></table></div>` +
-            `<div id="promoAviso" class="lote-pular" style="display:none;"></div>`,
-            `<button class="btn-cancel" onclick="loteFechar()">Cancelar</button><button class="btn-save" id="btnPromo" onclick="confirmarPromocao()">Agendar</button>`);
+            `<div class="lote-lista" style="margin-top:10px;"><table><thead><tr><th>PRODUTO</th><th class="num">ATUAL</th><th class="num" id="promoColValor" style="display:none;">VALOR</th><th class="num">NA PROMOÇÃO</th>${PRECO_TH}</tr></thead><tbody id="promoLinhas"></tbody></table></div>` +
+            `<div id="promoAviso" class="lote-pular" style="display:none;"></div>` +
+            `<p style="font-size:12px;color:#666;margin-top:6px;">Variação = diferença para o preço atual · Markup = preço ÷ custo · Margem = (preço − custo) ÷ preço.</p>`,
+            `<button class="btn-cancel" onclick="loteFechar()">Cancelar</button><button class="btn-save" id="btnPromo" onclick="confirmarPromocao()">Agendar</button>`, 800);
         promoMontar();
     }
     function promoValorDe(i) {
@@ -2468,7 +2490,7 @@
         document.getElementById('promoLinhas').innerHTML = promoItens.map(i =>
             `<tr><td>${escHtml(i.name || '-')}</td><td class="num">${pgFmt(i.list_price)}</td>` +
             (ind ? `<td class="num"><input type="number" id="promoIn${i.id}" min="0" step="0.01" inputmode="decimal" style="width:80px;padding:4px;" value="${escHtml(guardados[i.id] || '')}" oninput="promoPrever()"></td>` : '') +
-            `<td class="num" id="promoNovo${i.id}">—</td></tr>`).join('');
+            `<td class="num" id="promoNovo${i.id}">—</td><td class="num" id="promoVar${i.id}">—</td><td class="num" id="promoMk${i.id}">—</td><td class="num" id="promoMg${i.id}">—</td></tr>`).join('');
         promoPrever();
     }
     function promoPrever() {
@@ -2477,11 +2499,18 @@
         promoItens.forEach(i => {
             const v = promoValorDe(i), cel = document.getElementById('promoNovo' + i.id);
             if (!cel) return;
-            if (v === null || !(v >= 0)) { cel.innerHTML = '—'; return; }
+            const extras = info => {
+                document.getElementById('promoVar' + i.id).innerHTML = info ? `<span style="color:${info.vcor};font-weight:600;">${info.variacao}</span>` : '—';
+                document.getElementById('promoMk' + i.id).textContent = info ? info.markup : '—';
+                const mg = document.getElementById('promoMg' + i.id);
+                mg.textContent = info ? info.margem : '—'; mg.style.color = info ? info.mcor : '';
+            };
+            if (v === null || !(v >= 0)) { cel.innerHTML = '—'; extras(null); return; }
             const novo = precoLoteNovo(Number(i.list_price) || 0, modo, v);
-            if (novo < 0) { neg++; cel.innerHTML = '<strong style="color:#c62828;">negativo</strong>'; return; }
+            if (novo < 0) { neg++; cel.innerHTML = '<strong style="color:#c62828;">negativo</strong>'; extras(null); return; }
             const at = Number(i.list_price) || 0;
             cel.innerHTML = `<strong style="color:${novo > at ? '#2e7d32' : (novo < at ? '#c62828' : '#333')};">${pgFmt(novo)}</strong>`;
+            extras(precoInfo(at, novo, i.standard_price));
         });
         const av = document.getElementById('promoAviso');
         av.style.display = neg ? 'block' : 'none';
@@ -4072,7 +4101,8 @@
         return `<div class="lote-pular"><strong>${pulados.length} venda${pulados.length === 1 ? '' : 's'} ${pulados.length === 1 ? 'será pulada' : 'serão puladas'}:</strong><br>` +
             pulados.map(x => `${escHtml(x.d.name)} (${escHtml(x.m)})`).join('<br>') + '</div>';
     }
-    function loteAbrir(titulo, corpo, acoes) {
+    function loteAbrir(titulo, corpo, acoes, largura) {
+        document.querySelector('#loteModal .modal').style.maxWidth = (largura || 560) + 'px';
         document.getElementById('loteTitulo').textContent = titulo;
         document.getElementById('loteCorpo').innerHTML = corpo;
         document.getElementById('loteAcoes').innerHTML = acoes;
