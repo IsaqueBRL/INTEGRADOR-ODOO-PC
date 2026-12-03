@@ -1515,51 +1515,93 @@ export default async function handler(req, res) {
             return res.status(200).json({ result: lista, hoje: promoHoje() });
         }
 
-        // AÇÃO: CRIAR PROMOÇÃO
-        if (action === "create_promotion") {
+        // Valida os dados de uma promoção (usado ao criar e ao editar). Devolve { erro } ou { dados }.
+        const promoValidar = async (lista, ignorarId) => {
             const modo = String(body.modo || "");
-            if (!PROMO_MODOS.has(modo)) return res.status(400).json({ error: "Tipo de ajuste inválido." });
+            if (!PROMO_MODOS.has(modo)) return { erro: "Tipo de ajuste inválido." };
+            const nome = String(body.nome || "").trim().slice(0, 80);
+            if (!nome) return { erro: "Dê um nome à promoção." };
             const re = /^\d{4}-\d{2}-\d{2}$/;
             const inicio = String(body.inicio || ""), fim = String(body.fim || "");
-            if (!re.test(inicio) || !re.test(fim)) return res.status(400).json({ error: "Informe as datas de início e de fim." });
-            if (fim < inicio) return res.status(400).json({ error: "A data final não pode ser antes da inicial." });
-            if (fim < promoHoje()) return res.status(400).json({ error: "O período já passou." });
+            if (!re.test(inicio) || !re.test(fim)) return { erro: "Informe as datas de início e de fim." };
+            if (fim < inicio) return { erro: "A data final não pode ser antes da inicial." };
+            if (fim < promoHoje()) return { erro: "O período já passou." };
             const entrada = Array.isArray(body.itens) ? body.itens : [];
-            if (!entrada.length) return res.status(400).json({ error: "Escolha ao menos um produto." });
+            if (!entrada.length) return { erro: "Escolha ao menos um produto." };
             const vistos = new Set();
             const itensIn = [];
             for (const x of entrada) {
                 const id = Number(x && x.id), valor = Number(x && x.valor);
                 if (!id || vistos.has(id)) continue;
-                if (!(valor >= 0) || x.valor === "" || x.valor === null) return res.status(400).json({ error: "Informe o valor do ajuste de todos os produtos (a partir de zero)." });
+                if (!(valor >= 0) || x.valor === "" || x.valor === null) return { erro: "Informe o valor do ajuste de todos os produtos (a partir de zero)." };
                 vistos.add(id); itensIn.push({ id, valor });
             }
             const prods = await execute("product.template", "read", [itensIn.map(i => i.id), ["name", "list_price"]]);
             const info = {}; (prods || []).forEach(r => { info[r.id] = r; });
+            // o preço-base é o do cadastro, ou o original guardado quando a promoção já está valendo naquele produto
+            const atual = ignorarId ? lista.find(o => o.id === ignorarId) : null;
+            const origAtual = {};
+            if (atual && atual.status === "ativa") atual.itens.forEach(i => { if (i.aplicado && !i.devolvido) origAtual[i.id] = i.orig; });
             const itens = [];
             for (const i of itensIn) {
                 const pr = info[i.id];
-                if (!pr) return res.status(400).json({ error: "Produto não encontrado (id " + i.id + ")." });
-                if (promoCalc(pr.list_price, modo, i.valor) < 0) return res.status(400).json({ error: "\"" + pr.name + "\" ficaria com preço negativo. Ajuste o valor." });
+                if (!pr) return { erro: "Produto não encontrado (id " + i.id + ")." };
+                const base = origAtual[i.id] !== undefined ? origAtual[i.id] : pr.list_price;
+                if (promoCalc(base, modo, i.valor) < 0) return { erro: "\"" + pr.name + "\" ficaria com preço negativo. Ajuste o valor." };
                 itens.push({ id: i.id, name: pr.name, valor: i.valor });
             }
-            const lista = await promoLer();
             // o mesmo produto não pode estar em duas promoções que se cruzam no tempo
             const conflitos = [];
-            lista.filter(o => (o.status === "agendada" || o.status === "ativa") && o.inicio <= fim && o.fim >= inicio).forEach(o => {
+            lista.filter(o => o.id !== ignorarId && (o.status === "agendada" || o.status === "ativa") && o.inicio <= fim && o.fim >= inicio).forEach(o => {
                 o.itens.forEach(oi => { if (!oi.pulado && vistos.has(oi.id)) conflitos.push(oi.name + " (" + o.nome + ")"); });
             });
-            if (conflitos.length) return res.status(400).json({ error: "Estes produtos já estão em outra promoção nesse período: " + conflitos.slice(0, 5).join(", ") + (conflitos.length > 5 ? " e mais " + (conflitos.length - 5) : "") + "." });
-            const nova = {
-                id: crypto.randomBytes(6).toString("hex"),
-                nome: String(body.nome || "").trim().slice(0, 80) || "Promoção",
-                inicio, fim, modo, status: "agendada", criadaEm: promoHoje(), itens
-            };
+            if (conflitos.length) return { erro: "Estes produtos já estão em outra promoção nesse período: " + conflitos.slice(0, 5).join(", ") + (conflitos.length > 5 ? " e mais " + (conflitos.length - 5) : "") + "." };
+            return { dados: { nome, inicio, fim, modo, itens } };
+        };
+
+        // AÇÃO: DADOS DOS PRODUTOS DE UMA PROMOÇÃO (preço atual e custo, para o editor)
+        if (action === "get_promotion_products") {
+            const ids = (Array.isArray(body.ids) ? body.ids : []).map(Number).filter(Boolean);
+            if (!ids.length) return res.status(200).json({ result: [] });
+            const prods = await execute("product.template", "read", [ids, ["name", "list_price", "standard_price"]]);
+            return res.status(200).json({ result: prods || [] });
+        }
+
+        // AÇÃO: CRIAR PROMOÇÃO
+        if (action === "create_promotion") {
+            const lista = await promoLer();
+            const v = await promoValidar(lista, null);
+            if (v.erro) return res.status(400).json({ error: v.erro });
+            const nova = { id: crypto.randomBytes(6).toString("hex"), ...v.dados, status: "agendada", criadaEm: promoHoje() };
             lista.push(nova);
             await promoGravar(lista);
             const r = await processarPromocoes(); // se começa hoje, já aplica
             const salva = r.lista.find(x => x.id === nova.id) || nova;
             return res.status(200).json({ success: true, promocao: salva });
+        }
+
+        // AÇÃO: EDITAR PROMOÇÃO (agendada ou em andamento)
+        // Só nome/data final: ajusta e pronto. Mudou produtos, valores, tipo ou início: devolve os preços (se já valia) e reagenda.
+        if (action === "update_promotion") {
+            const lista = await promoLer();
+            const pr = lista.find(x => x.id === String(body.id || ""));
+            if (!pr) return res.status(404).json({ error: "Promoção não encontrada." });
+            if (pr.status !== "agendada" && pr.status !== "ativa") return res.status(400).json({ error: "Promoção encerrada não pode ser editada. Use \"Duplicar\" para criar outra igual." });
+            const v = await promoValidar(lista, pr.id);
+            if (v.erro) return res.status(400).json({ error: v.erro });
+            const d = v.dados;
+            const mesmosItens = d.itens.length === pr.itens.length && d.itens.every(n => { const o = pr.itens.find(x => x.id === n.id); return o && Number(o.valor) === Number(n.valor); });
+            const precoIgual = mesmosItens && d.modo === pr.modo && d.inicio === pr.inicio;
+            if (precoIgual) {
+                pr.nome = d.nome; pr.fim = d.fim;
+            } else {
+                if (pr.status === "ativa") await promoDevolver(pr);
+                pr.nome = d.nome; pr.inicio = d.inicio; pr.fim = d.fim; pr.modo = d.modo; pr.itens = d.itens;
+                pr.status = "agendada"; delete pr.iniciadaEm; delete pr.nota;
+            }
+            await promoGravar(lista);
+            const r = await processarPromocoes();
+            return res.status(200).json({ success: true, promocao: r.lista.find(x => x.id === pr.id) || pr });
         }
 
         // AÇÃO: CANCELAR PROMOÇÃO (se já estava valendo, devolve os preços)
