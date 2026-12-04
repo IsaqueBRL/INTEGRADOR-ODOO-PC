@@ -618,6 +618,7 @@
                 <thead>
                     <tr>
                         <th>PROMOÇÃO</th>
+                        <th>CRIADA EM</th>
                         <th>PERÍODO</th>
                         <th>SITUAÇÃO</th>
                         <th>PRODUTOS</th>
@@ -2472,7 +2473,7 @@
         const tb = document.getElementById('resultsPromocoes');
         if (!lista.length) {
             st.innerText = promoLista.length ? 'Nenhuma promoção com essa situação.' : 'Nenhuma promoção ainda. Clique em "+ Nova promoção".';
-            tb.innerHTML = '<tr><td colspan="6" style="text-align:center;color:#888;">Nenhuma promoção</td></tr>';
+            tb.innerHTML = '<tr><td colspan="7" style="text-align:center;color:#888;">Nenhuma promoção</td></tr>';
             return;
         }
         st.innerText = `${lista.length} promoção(ões):`;
@@ -2482,6 +2483,7 @@
             const id = escHtml(pr.id);
             const aberta = pr.status === 'agendada' || pr.status === 'ativa';
             return `<tr><td><strong>${escHtml(pr.nome)}</strong></td>` +
+                `<td>${pr.criadaEm ? escHtml(formatarDataISO(pr.criadaEm)) : '—'}</td>` +
                 `<td>${escHtml(formatarDataISO(pr.inicio))} a ${escHtml(formatarDataISO(pr.fim))}</td>` +
                 `<td><span style="font-weight:700;color:${promoStatusCor[pr.status] || '#333'};">${promoStatusTxt[pr.status] || escHtml(pr.status)}</span></td>` +
                 `<td>${pr.itens.length}</td><td>${escHtml(ajuste)}</td>` +
@@ -2553,7 +2555,8 @@
         loteCtx = null;
         loteAbrir(novo ? 'Nova promoção' : 'Editar promoção',
             `<label>Nome da promoção *</label><input type="text" id="promoNome" placeholder="Ex.: Natal" maxlength="80" value="${escHtml(pr ? pr.nome || '' : '')}">` +
-            `<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px;"><div style="flex:1;min-width:140px;"><label>Começa em *</label><input type="date" id="promoInicio" value="${escHtml(pr && pr.inicio ? pr.inicio : hojeISO())}"></div>` +
+            `<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px;"><div style="flex:1;min-width:140px;"><label>Criada em</label><input type="date" id="promoCriada" value="${escHtml(novo ? hojeISO() : (pr.criadaEm || ''))}" disabled title="Data em que a promoção foi lançada no sistema (não editável)" style="background:#eee;color:#555;cursor:not-allowed;"></div>` +
+            `<div style="flex:1;min-width:140px;"><label>Começa em *</label><input type="date" id="promoInicio" value="${escHtml(pr && pr.inicio ? pr.inicio : hojeISO())}"></div>` +
             `<div style="flex:1;min-width:140px;"><label>Último dia *</label><input type="date" id="promoFim" value="${escHtml(pr && pr.fim ? pr.fim : '')}"></div></div>` +
             `<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px;"><div style="flex:1;min-width:150px;"><label>Aplicação</label><select id="promoApl" onchange="promoMudouApl()"><option value="massa">Mesmo valor para todos</option><option value="individual">Valor de cada produto</option></select></div>` +
             `<div style="flex:1;min-width:150px;"><label>Tipo de ajuste</label><select id="promoModo" onchange="promoMontar()">${PROMO_TIPOS.map(t => `<option value="${t[0]}">${t[1]}</option>`).join('')}</select></div>` +
