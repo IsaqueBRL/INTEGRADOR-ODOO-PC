@@ -591,7 +591,6 @@
         <div class="sel-bar" id="produtosSelBar">
             <span id="produtosSelInfo"></span>
             <button type="button" class="btn-save" onclick="abrirPrecoLote()">Ajustar preço de venda</button>
-            <button type="button" class="btn-save" style="background:#1976d2;" onclick="abrirNovaPromocao()" title="Altera o preço só por um período e depois volta ao original">Agendar promoção</button>
             <button type="button" class="btn-cancel" onclick="produtosSelLimpar()">Limpar seleção</button>
         </div>
     </div>
@@ -2544,12 +2543,6 @@
         if (!itens) return;
         abrirEditorPromocao({ id: null, nome: pr.nome + ' (cópia)', inicio: hojeISO(), fim: '', modo: pr.modo }, itens, 'promocoes');
     }
-    // Chamado pelo botão "Agendar promoção" da tela de Produtos (usa os produtos marcados)
-    function abrirNovaPromocao() {
-        const sel = [...produtosSel].map(id => produtosPorId[id]).filter(Boolean);
-        if (!sel.length) { alert('Marque na lista os produtos da promoção.'); return; }
-        abrirEditorPromocao(null, sel.map(p => ({ id: p.id, name: p.name, base: Number(p.list_price) || 0, custo: Number(p.standard_price) || 0, valor: '' })), 'produtos');
-    }
     function abrirEditorPromocao(pr, itens, origem) {
         const novo = !pr || !pr.id;
         const valores = [...new Set(itens.map(i => String(i.valor)))];
@@ -2699,13 +2692,12 @@
         } catch (e) { j = { error: 'Erro de conexão. Confira na tela de Promoções se foi salva.' }; }
         loteRodando = false;
         if (!j.success) { btn.disabled = false; btn.textContent = promoEd.id ? 'Salvar alterações' : 'Agendar'; return alert(j.error || 'Não foi possível salvar.'); }
-        const pr = j.promocao, origem = promoEd.origem;
+        const pr = j.promocao;
         document.getElementById('loteModal').style.display = 'none';
-        if (origem === 'produtos') { produtosSelLimpar(); buscarProdutos(); }
-        else carregarPromocoes();
+        carregarPromocoes();
         alert(`Promoção "${pr.nome}" salva (${formatarDataISO(pr.inicio)} a ${formatarDataISO(pr.fim)}). ` +
             (pr.status === 'ativa' ? 'Já começou: os preços novos estão valendo agora e voltam ao original no dia seguinte ao último dia.' : 'Os preços mudam sozinhos no 1º dia e voltam ao original no dia seguinte ao último dia.') +
-            (origem === 'produtos' ? ' Para ver, editar ou cancelar, use PROMOÇÕES no menu inicial.' : ''));
+            '');
     }
 
     function precoLoteFechar() {
