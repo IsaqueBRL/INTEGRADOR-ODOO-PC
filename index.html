@@ -234,6 +234,9 @@
         .btn-add-produto .mais { font-size: 17px; margin-right: 6px; vertical-align: -1px; opacity: .9; }
         .qtd-badge { display: inline-block; background: #eef0f3; border: 1px solid #d6dae0; border-radius: 6px; padding: 4px 10px; font-size: 12.5px; font-weight: 600; color: #444; cursor: default; white-space: nowrap; }
         .qtd-badge:hover { background: #e2e6ea; }
+        .obs-icone { display: inline-block; margin-left: 6px; cursor: default; font-size: 14px; line-height: 1; vertical-align: baseline; }
+        #qtdTooltip .obs-texto { padding: 6px 8px; font-size: 13px; font-weight: 600; color: #333; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 260px; overflow: hidden; }
+        #qtdTooltip .obs-titulo { background: #eef0f3; color: #666; font-size: 11px; padding: 6px 8px; font-weight: 700; }
         #qtdTooltip { position: fixed; z-index: 6000; display: none; background: #fff; border: 1px solid #d6dae0; border-radius: 8px; box-shadow: 0 8px 24px rgba(0,0,0,.22); padding: 8px; width: max-content; min-width: 240px; max-width: min(380px, calc(100vw - 24px)); box-sizing: border-box; pointer-events: none; }
         #qtdTooltip table { width: 100%; min-width: 0; border-collapse: collapse; font-size: 13px; }
         #qtdTooltip th { cursor: default; }
@@ -4018,6 +4021,7 @@
     }
 
     let vendasReqId = 0;
+    const vendasObs = {};   // observações de cada pedido (caderninho ao lado do número)
     const vendasItens = {}; // produtos de cada pedido da lista (para a telinha flutuante da coluna QUANTIDADE)
 
     // Telinha flutuante: aparece ao passar o mouse sobre "N produtos"
@@ -4027,7 +4031,11 @@
         document.body.appendChild(tip);
         const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
         function mostrar(badge) {
-            if (badge.classList.contains('valor-parcial')) {
+            if (badge.classList.contains('obs-icone')) {
+                const txt = vendasObs[badge.dataset.saleId] || '';
+                if (!txt) { tip.style.display = 'none'; return; }
+                tip.innerHTML = '<div class="obs-titulo">OBSERVAÇÕES</div><div class="obs-texto">' + esc(txt) + '</div>';
+            } else if (badge.classList.contains('valor-parcial')) {
                 // venda com pagamento parcial: a coluna mostra o que falta; aqui aparece o valor total da venda
                 tip.innerHTML = '<table><thead><tr><th>VENDA</th><th>VALOR</th></tr></thead><tbody>' +
                     `<tr><td>Valor total da venda</td><td>R$ ${esc(Number(badge.dataset.total || 0).toFixed(2))}</td></tr></tbody></table>`;
@@ -4051,11 +4059,11 @@
             tip.style.top = top + 'px';
         }
         document.addEventListener('mouseover', e => {
-            const b = e.target.closest && e.target.closest('.qtd-badge, .valor-parcial');
+            const b = e.target.closest && e.target.closest('.qtd-badge, .valor-parcial, .obs-icone');
             if (b) mostrar(b);
         });
         document.addEventListener('mouseout', e => {
-            const b = e.target.closest && e.target.closest('.qtd-badge, .valor-parcial');
+            const b = e.target.closest && e.target.closest('.qtd-badge, .valor-parcial, .obs-icone');
             if (b) tip.style.display = 'none';
         });
         window.addEventListener('scroll', () => { tip.style.display = 'none'; }, true);
@@ -4105,6 +4113,7 @@
                 : `${data.result.length} pedido(s) encontrado(s):`;
             let html = "";
             Object.keys(vendasItens).forEach(k => { delete vendasItens[k]; });
+            Object.keys(vendasObs).forEach(k => { delete vendasObs[k]; });
             Object.keys(vendasDados).forEach(k => { delete vendasDados[k]; });
             vendasSel.clear(); vendasAncora = null;
 
@@ -4118,6 +4127,8 @@
                 const dias = diasParaVencer(sale);
                 const itens = Array.isArray(sale.items) ? sale.items : [];
                 vendasItens[sale.id] = itens;
+                const obsTxt = String(sale.obs || '').trim();
+                if (obsTxt) vendasObs[sale.id] = obsTxt;
                 vendasDados[sale.id] = { id: sale.id, name: orderNum, cliente: clientName, state: sale.state, invs: Array.isArray(sale.invs) ? sale.invs : [] };
 
                 html += `
@@ -4125,7 +4136,7 @@
                         <td class="col-sel" onclick="event.stopPropagation()"><input type="checkbox" data-sale-id="${sale.id}" onclick="vendasCliqueCaixa(event, this)" title="Shift+clique marca um intervalo" aria-label="Selecionar ${escHtml(orderNum)}"></td>
                         <td>${escHtml(warehouseName)}</td>
                         <td data-sort="${dataParaOrdenar(sale.date_order)}">${formatarSoData(sale.date_order)}</td>
-                        <td><strong style="color: var(--primary-color); text-decoration: underline;">${escHtml(orderNum)}</strong></td>
+                        <td><strong style="color: var(--primary-color); text-decoration: underline;">${escHtml(orderNum)}</strong>${obsTxt ? `<span class="obs-icone" data-sale-id="${sale.id}" aria-label="Tem observações">📒</span>` : ''}</td>
                         <td>${escHtml(clientName)}</td>
                         <td><span class="status-badge ${stMeta.cls}">${stMeta.label}</span></td>
                         <td data-sort="${sale.due_date || ''}">${sale.due_date ? formatarDataISO(sale.due_date) : '-'}</td>
@@ -4196,7 +4207,9 @@
         if (!n) { bar.style.display = 'none'; document.body.style.paddingBottom = ''; return; }
         let aReceber = 0;
         vendasSel.forEach(id => { const d = vendasDados[id]; if (d && !vendaMotivoPag(d)) aReceber += vendaAPagar(d); });
-        document.getElementById('vendasSelInfo').textContent = `${n} selecionada${n === 1 ? '' : 's'} · A receber: ${pgFmt(aReceber)}`;
+        let parciais = 0;
+        vendasSel.forEach(id => { const d = vendasDados[id]; if (d && !vendaMotivoPag(d) && (d.invs || []).some(i => i.state !== 'cancel' && i.state !== 'draft' && i.residual > 0.004 && i.residual < i.total - 0.004)) parciais++; });
+        document.getElementById('vendasSelInfo').textContent = `${n} selecionada${n === 1 ? '' : 's'} · A receber: ${pgFmt(aReceber)}` + (parciais ? ` (${parciais} parcial: só o saldo)` : '');
         bar.style.display = 'flex';
         // reserva espaço no fim da página para a barra não cobrir a última venda
         document.body.style.paddingBottom = (bar.offsetHeight + 36) + 'px';

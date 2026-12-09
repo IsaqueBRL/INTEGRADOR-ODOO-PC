@@ -2682,7 +2682,7 @@ export default async function handler(req, res) {
             const LIMITE_BUSCA = filtraPorPagamento ? 1000 : LIMITE_LISTA;
 
             const orders = await execute("sale.order", "search_read", [domain], {
-                fields: ["id", "name", "partner_id", "amount_total", "state", "invoice_status", "invoice_ids", "warehouse_id", "date_order"],
+                fields: ["id", "name", "partner_id", "amount_total", "state", "invoice_status", "invoice_ids", "warehouse_id", "date_order", "note"],
                 order: "id desc",
                 limit: LIMITE_BUSCA
             });
@@ -2740,7 +2740,8 @@ export default async function handler(req, res) {
                     id: i.id, state: i.state, payment_state: i.payment_state,
                     total: Number(i.amount_total) || 0, residual: Number(i.amount_residual) || 0
                 }));
-                return { ...o, payment_summary: paymentSummary, due_date: dueDate, open_amount: openAmount, invs: invsAtivas, items: [] };
+                // observações em texto simples (o Odoo guarda em HTML) para o caderninho da lista
+                return { ...o, note: undefined, obs: observacaoParaTexto(o.note), payment_summary: paymentSummary, due_date: dueDate, open_amount: openAmount, invs: invsAtivas, items: [] };
             }).filter(o => {
                 if (statusSel.length === 0) return true;
                 // o pedido entra se casar com QUALQUER um dos status escolhidos
