@@ -135,6 +135,12 @@
         .cost-col { color: #666; font-weight: 500; }
         .category-badge { background-color: #f0f0f0; padding: 4px 8px; border-radius: 6px; font-size: 12px; color: #444; border: 1px solid #ddd; }
         
+        .tipo-badge { display: inline-block; padding: 3px 8px; border-radius: 4px; font-size: 12px; font-weight: 600; white-space: nowrap; background: #eef0f3; color: #444; }
+        .tipo-receita_venda { background: #e3f4e6; color: #1e7a34; }
+        .tipo-despesa { background: #fde8e8; color: #b42318; }
+        .tipo-transferencia { background: #e4eefb; color: #1a56a6; }
+        .tipo-ajuste { background: #fff3d6; color: #8a5a00; }
+        .tipo-estorno { background: #f3e5f5; color: #7b2d8b; }
         .stock-badge, .status-badge { display: inline-block; padding: 4px 8px; border-radius: 20px; font-size: 12px; font-weight: 600; }
         .stock-in, .status-sale { background-color: #e8f5e9; color: var(--success-color); }
         .stock-out { background-color: #ffebee; color: var(--danger-color); }
@@ -1028,6 +1034,16 @@
             <select id="extratoConta" class="filter-select" title="Filtrar por conta">
                 <option value="">Conta: todas</option>
             </select>
+            <select id="extratoTipo" class="filter-select" title="Filtrar por tipo de transação" onchange="renderExtrato()">
+                <option value="">Tipo: todos</option>
+                <option value="receita_venda">Receita de venda</option>
+                <option value="despesa">Despesa</option>
+                <option value="transferencia">Transferência</option>
+                <option value="ajuste">Ajuste de saldo</option>
+                <option value="estorno">Estorno/devolução</option>
+                <option value="outras_entradas">Outras entradas</option>
+                <option value="outras_saidas">Outras saídas</option>
+            </select>
             <label class="filtro-campo">Período: de
                 <input type="date" id="extratoDataDe" title="Data a partir de">
             </label>
@@ -1043,6 +1059,7 @@
                 <thead>
                     <tr>
                         <th style="width: 120px;">DATA</th>
+                        <th style="width: 170px;">TIPO</th>
                         <th>PARCEIRO</th>
                         <th>CONTA</th>
                         <th>REFERÊNCIA</th>
@@ -4555,12 +4572,13 @@
 
     // Limpa os filtros do extrato (campos + filtro aplicado) e volta a lista ao estado inicial
     function resetarExtrato() {
-        ['extratoParceiro', 'extratoConta', 'extratoDataDe', 'extratoDataAte'].forEach(id => {
+        ['extratoParceiro', 'extratoConta', 'extratoTipo', 'extratoDataDe', 'extratoDataAte'].forEach(id => {
             const el = document.getElementById(id);
             if (el) el.value = '';
             delete filtrosAplicados[id];
         });
         extratoReqId++; // ignora resposta de busca que ainda esteja em andamento
+        extratoCarregado = false; extratoDados = [];
         const status = document.getElementById('statusExtrato');
         const results = document.getElementById('resultsExtrato');
         if (status) status.innerText = 'Escolha um parceiro, uma conta ou um período para ver as movimentações.';
@@ -4570,9 +4588,62 @@
     function limparFiltrosExtrato() {
         document.getElementById('extratoParceiro').value = '';
         document.getElementById('extratoConta').value = '';
+        document.getElementById('extratoTipo').value = '';
         document.getElementById('extratoDataDe').value = '';
         document.getElementById('extratoDataAte').value = '';
         pesquisar('extrato', carregarExtratoFinanceiro);
+    }
+
+    let extratoDados = [], extratoLimite = 200, extratoCarregado = false;
+    function renderExtrato() {
+        const status = document.getElementById('statusExtrato');
+        const results = document.getElementById('resultsExtrato');
+        const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+        if (!status || !results || !extratoCarregado) return;
+        if (extratoDados.length === 0) {
+            status.innerText = 'Nenhuma movimentação encontrada.';
+            results.innerHTML = '';
+            return;
+        }
+        const tipoSel = document.getElementById('extratoTipo').value;
+        const lista = tipoSel ? extratoDados.filter(m => m.tipo === tipoSel) : extratoDados;
+        if (lista.length === 0) {
+            status.innerText = 'Nenhuma movimentação desse tipo entre os itens carregados.';
+            results.innerHTML = '';
+            return;
+        }
+        status.innerText = extratoDados.length >= extratoLimite
+            ? `Mostrando os ${extratoDados.length} itens mais recentes${tipoSel ? ' (' + lista.length + ' do tipo escolhido)' : ''}:`
+            : `${lista.length} item(ns) lançado(s) encontrado(s):`;
+
+        results.innerHTML = lista.map(m => {
+                const [y, mo, d] = (m.date || '').split('-');
+                const dataBr = y ? `${d}/${mo}/${y}` : '-';
+                const fmtV = v => Number(v).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+                // Débito = entrada (verde) | Crédito = saída (vermelho)
+                let valorHtml;
+                if (m.debit > 0 && m.credit > 0) {
+                    const liq = Math.round((m.debit - m.credit) * 100) / 100;
+                    valorHtml = liq >= 0
+                        ? `<span style="color: var(--success-color);">+ R$ ${fmtV(liq)}</span>`
+                        : `<span style="color: var(--danger-color);">- R$ ${fmtV(-liq)}</span>`;
+                } else if (m.debit > 0) {
+                    valorHtml = `<span style="color: var(--success-color);">+ R$ ${fmtV(m.debit)}</span>`;
+                } else if (m.credit > 0) {
+                    valorHtml = `<span style="color: var(--danger-color);">- R$ ${fmtV(m.credit)}</span>`;
+                } else {
+                    valorHtml = `<span style="color: #888;">R$ 0,00</span>`;
+                }
+                return `
+                    <tr>
+                        <td data-sort="${esc(m.date)}">${dataBr}</td>
+                        <td data-sort="${esc(m.tipo_label)}"><span class="tipo-badge tipo-${esc(m.tipo)}">${esc(m.tipo_label || '-')}</span></td>
+                        <td>${esc(m.partner) || '-'}</td>
+                        <td>${esc(m.account) || '-'}</td>
+                        <td>${esc(m.reference) || '-'}</td>
+                        <td style="text-align: right; font-weight: bold;">${valorHtml}</td>
+                    </tr>`;
+        }).join('');
     }
 
     // Extrato: lançamentos de diário que movimentam as contas "Banco e caixa"
@@ -4589,6 +4660,7 @@
         // Só mostra o extrato depois que o usuário aplicar algum filtro
         if (!lerFiltro('extratoParceiro').trim() && !lerFiltro('extratoConta') &&
             !lerFiltro('extratoDataDe') && !lerFiltro('extratoDataAte')) {
+            extratoCarregado = false; extratoDados = [];
             status.innerText = 'Escolha um parceiro, uma conta ou um período para ver as movimentações.';
             results.innerHTML = '';
             return;
@@ -4620,43 +4692,10 @@
                 selConta.value = atual;
             }
 
-            if (!data.result || data.result.length === 0) {
-                status.innerText = 'Nenhuma movimentação encontrada.';
-                results.innerHTML = '';
-                return;
-            }
-
-            status.innerText = data.result.length >= (data.limit || 200)
-                ? `Mostrando os ${data.result.length} itens mais recentes:`
-                : `${data.result.length} item(ns) lançado(s) encontrado(s):`;
-
-            results.innerHTML = data.result.map(m => {
-                const [y, mo, d] = (m.date || '').split('-');
-                const dataBr = y ? `${d}/${mo}/${y}` : '-';
-                const fmtV = v => Number(v).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-                // Débito = entrada (verde) | Crédito = saída (vermelho)
-                let valorHtml;
-                if (m.debit > 0 && m.credit > 0) {
-                    const liq = Math.round((m.debit - m.credit) * 100) / 100;
-                    valorHtml = liq >= 0
-                        ? `<span style="color: var(--success-color);">+ R$ ${fmtV(liq)}</span>`
-                        : `<span style="color: var(--danger-color);">- R$ ${fmtV(-liq)}</span>`;
-                } else if (m.debit > 0) {
-                    valorHtml = `<span style="color: var(--success-color);">+ R$ ${fmtV(m.debit)}</span>`;
-                } else if (m.credit > 0) {
-                    valorHtml = `<span style="color: var(--danger-color);">- R$ ${fmtV(m.credit)}</span>`;
-                } else {
-                    valorHtml = `<span style="color: #888;">R$ 0,00</span>`;
-                }
-                return `
-                    <tr>
-                        <td data-sort="${esc(m.date)}">${dataBr}</td>
-                        <td>${esc(m.partner) || '-'}</td>
-                        <td>${esc(m.account) || '-'}</td>
-                        <td>${esc(m.reference) || '-'}</td>
-                        <td style="text-align: right; font-weight: bold;">${valorHtml}</td>
-                    </tr>`;
-            }).join('');
+            extratoDados = data.result || [];
+            extratoCarregado = true;
+            extratoLimite = data.limit || 200;
+            renderExtrato();
         } catch (e) {
             if (e && e.name === 'AbortError') return;
             status.innerText = 'Erro ao carregar o extrato.';

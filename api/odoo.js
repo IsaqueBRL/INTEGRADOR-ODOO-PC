@@ -1407,16 +1407,47 @@ export default async function handler(req, res) {
             if (body.partner) domain.push(["partner_id.name", "ilike", String(body.partner)]);
 
             const lines = await execute("account.move.line", "search_read", [domain], {
-                fields: ["id", "date", "partner_id", "account_id", "ref", "debit", "credit"],
+                fields: ["id", "date", "partner_id", "account_id", "ref", "debit", "credit", "move_id"],
                 order: "date desc, id desc",
                 limit: LIMIT
             });
 
+            // TIPO DA TRANSAÇÃO: descoberto pelo lançamento (account.move) e pelo pagamento (account.payment) de cada item
+            const moveIds = [...new Set((lines || []).map(l => Array.isArray(l.move_id) ? l.move_id[0] : null).filter(Boolean))];
+            const movesInfo = {}, paysInfo = {};
+            if (moveIds.length) {
+                const mv = await execute("account.move", "search_read", [[["id", "in", moveIds]]], { fields: ["id", "move_type", "ref"] }).catch(() => []);
+                (mv || []).forEach(m => { movesInfo[m.id] = m; });
+                let pays = await execute("account.payment", "search_read", [[["move_id", "in", moveIds]]], { fields: ["move_id", "payment_type", "partner_type", "is_internal_transfer"] }).catch(() => null);
+                if (pays === null) pays = await execute("account.payment", "search_read", [[["move_id", "in", moveIds]]], { fields: ["move_id", "payment_type", "partner_type"] }).catch(() => []);
+                (pays || []).forEach(pg => { const id = Array.isArray(pg.move_id) ? pg.move_id[0] : pg.move_id; paysInfo[id] = pg; });
+            }
+            const tipoDe = (l) => {
+                const mid = Array.isArray(l.move_id) ? l.move_id[0] : null;
+                const mv = movesInfo[mid] || {}, pg = paysInfo[mid];
+                const ref = String(mv.ref || l.ref || "").toUpperCase();
+                const entrada = (l.debit || 0) > (l.credit || 0);
+                if (pg) {
+                    if (pg.is_internal_transfer) return ["transferencia", "Transferência"];
+                    if (pg.partner_type === "customer") return pg.payment_type === "inbound" ? ["receita_venda", "Receita de venda"] : ["estorno", "Devolução/estorno ao cliente"];
+                    if (pg.partner_type === "supplier") return pg.payment_type === "outbound" ? ["despesa", "Despesa"] : ["estorno", "Reembolso de fornecedor"];
+                    return entrada ? ["outras_entradas", "Outras entradas"] : ["outras_saidas", "Outras saídas"];
+                }
+                if (ref.startsWith("TRANSFERENCIA") || ref.startsWith("TRANSFERÊNCIA")) return ["transferencia", "Transferência"];
+                if (ref.startsWith("AJUSTE DE SALDO")) return ["ajuste", "Ajuste de saldo"];
+                if (mv.move_type === "out_invoice") return ["receita_venda", "Receita de venda"];
+                if (mv.move_type === "in_invoice" || mv.move_type === "in_receipt") return ["despesa", "Despesa"];
+                if (mv.move_type === "out_refund" || mv.move_type === "in_refund") return ["estorno", "Estorno"];
+                return entrada ? ["outras_entradas", "Outras entradas"] : ["outras_saidas", "Outras saídas"];
+            };
+
             const result = (lines || []).map(l => {
                 const accId = Array.isArray(l.account_id) ? l.account_id[0] : null;
                 const accLabel = Array.isArray(l.account_id) ? l.account_id[1] : "";
+                const [tipo, tipoRotulo] = tipoDe(l);
                 return {
                     id: l.id,
+                    tipo, tipo_label: tipoRotulo,
                     date: l.date || "",
                     partner: Array.isArray(l.partner_id) ? l.partner_id[1] : "",
                     account: nameById[accId] || String(accLabel).replace(/^[\d.]+\s+/, ""),
