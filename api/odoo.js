@@ -2832,6 +2832,19 @@ export default async function handler(req, res) {
             let invoiceMap = {};
             (invoices || []).forEach(inv => { invoiceMap[inv.id] = inv; });
 
+            // Data do pagamento (coluna "Sobre dias" das vendas pagas): a data do último pagamento ligado às faturas pagas.
+            // Enfeite: se falhar, a lista sai igual, só sem a data.
+            const dataPagamentoPorFatura = {};
+            try {
+                const idsPagas = (invoices || []).filter(i => i.state !== "cancel" && (i.payment_state === "paid" || i.payment_state === "in_payment")).map(i => i.id);
+                if (idsPagas.length > 0) {
+                    const pgs = await execute("account.payment", "search_read", [[["reconciled_invoice_ids", "in", idsPagas], ["state", "in", ["posted", "paid", "in_process"]]]], { fields: ["date", "reconciled_invoice_ids"] });
+                    (pgs || []).forEach(pg => (pg.reconciled_invoice_ids || []).forEach(fid => {
+                        if (!dataPagamentoPorFatura[fid] || String(pg.date) > dataPagamentoPorFatura[fid]) dataPagamentoPorFatura[fid] = String(pg.date);
+                    }));
+                }
+            } catch (e) { /* sem a data de pagamento */ }
+
             const filtrados = (orders || []).map(o => {
                 const invs = (o.invoice_ids || []).map(id => invoiceMap[id]).filter(Boolean);
                 // fatura cancelada não conta para o pagamento (antes um pedido com uma fatura cancelada e outra paga aparecia como "não pago")
@@ -2860,7 +2873,9 @@ export default async function handler(req, res) {
                     total: Number(i.amount_total) || 0, residual: Number(i.amount_residual) || 0
                 }));
                 // observações em texto simples (o Odoo guarda em HTML) para o caderninho da lista
-                return { ...o, note: undefined, obs: observacaoParaTexto(o.note), payment_summary: paymentSummary, due_date: dueDate, open_amount: openAmount, invs: invsAtivas, items: [] };
+                const datasPg = vivas.map(i => dataPagamentoPorFatura[i.id]).filter(Boolean).sort();
+                const paidDate = paymentSummary === "pago" && datasPg.length ? datasPg[datasPg.length - 1] : null;
+                return { ...o, note: undefined, obs: observacaoParaTexto(o.note), paid_date: paidDate, payment_summary: paymentSummary, due_date: dueDate, open_amount: openAmount, invs: invsAtivas, items: [] };
             }).filter(o => {
                 if (statusSel.length === 0) return true;
                 // o pedido entra se casar com QUALQUER um dos status escolhidos

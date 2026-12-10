@@ -239,6 +239,7 @@
         .btn-add-produto:hover { background: #1259a6; }
         .btn-add-produto .mais { font-size: 17px; margin-right: 6px; vertical-align: -1px; opacity: .9; }
         .qtd-badge { display: inline-block; background: #eef0f3; border: 1px solid #d6dae0; border-radius: 6px; padding: 4px 10px; font-size: 12.5px; font-weight: 600; color: #444; cursor: default; white-space: nowrap; }
+        .dias-pago { color: #1e7a34; font-weight: 600; }
         .qtd-badge:hover { background: #e2e6ea; }
         .obs-icone { display: inline-block; margin-left: 18px; cursor: default; color: #333; line-height: 1; vertical-align: middle; }
         .obs-icone svg { display: block; }
@@ -3900,6 +3901,10 @@
     // Quantos dias faltam para a fatura vencer (azul = longe, amarelo = perto até 3 dias, vermelho = vencida)
     function diasParaVencer(sale) {
         const vazio = { texto: '-', cls: '', sort: '' };
+        // venda paga: mostra o dia em que foi paga (último pagamento)
+        if (sale.state !== 'cancel' && sale.payment_summary === 'pago' && sale.paid_date) {
+            return { texto: 'Pago em ' + formatarDataISO(sale.paid_date), cls: 'dias-pago', sort: '8' + String(sale.paid_date).replace(/-/g, '') };
+        }
         if (!sale.due_date || sale.state === 'cancel' || sale.payment_summary === 'pago') return vazio;
         const p = String(sale.due_date).split('-').map(Number);
         if (p.length !== 3 || p.some(isNaN)) return vazio;
@@ -4839,6 +4844,11 @@
         statusBadge.className = 'status-badge status-draft';
 
         document.getElementById('saleCustomerId').value = '';
+        // pedido novo (aberto na hora): não existe "Trocar cliente"
+        trocandoCliente = false; clienteDoPedido = null; vendaTemPagamento = false;
+        document.getElementById('linkTrocarCliente').style.display = 'none';
+        document.getElementById('linkTrocarCliente').innerText = 'Trocar cliente';
+        document.getElementById('saleCustomerInput').placeholder = 'Buscar ou criar cliente...';
         document.getElementById('saleCustomerInput').value = '';
         document.getElementById('saleCustomerInput').disabled = false;
         document.getElementById('saleNote').value = '';
