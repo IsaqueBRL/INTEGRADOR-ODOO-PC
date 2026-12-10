@@ -1053,7 +1053,7 @@
             <button onclick="pesquisar('extrato', carregarExtratoFinanceiro)">Pesquisar</button>
             <button onclick="limparFiltrosExtrato()" style="background-color: #777;">Limpar</button>
         </div>
-        <div id="statusExtrato" class="status">Carregando extrato...</div>
+        <div id="statusExtrato" class="status">Clique em Pesquisar para ver as movimentações.</div>
         <div class="table-container">
             <table>
                 <thead>
@@ -4581,7 +4581,7 @@
         extratoCarregado = false; extratoDados = [];
         const status = document.getElementById('statusExtrato');
         const results = document.getElementById('resultsExtrato');
-        if (status) status.innerText = 'Carregando extrato...';
+        if (status) status.innerText = 'Clique em Pesquisar para ver as movimentações.';
         if (results) results.innerHTML = '';
     }
 
@@ -4591,7 +4591,7 @@
         document.getElementById('extratoTipo').value = '';
         document.getElementById('extratoDataDe').value = '';
         document.getElementById('extratoDataAte').value = '';
-        pesquisar('extrato', carregarExtratoFinanceiro);
+        resetarExtrato();   // limpar só zera os filtros e a lista; os dados vêm ao clicar em Pesquisar
     }
 
     let extratoDados = [], extratoLimite = 200, extratoCarregado = false;
@@ -4722,7 +4722,7 @@
 
     async function buscarFinanceiro() {
         const query = lerFiltro("searchFinanceiroInput").trim();
-        if (!query) { carregarExtratoFinanceiro(); carregarResumoContas(); }
+        if (!query) { if (extratoCarregado) carregarExtratoFinanceiro(); carregarResumoContas(); }
         const status = document.getElementById("statusFinanceiro");
         const results = document.getElementById("resultsFinanceiro");
         const foot = document.getElementById("footFinanceiro");
