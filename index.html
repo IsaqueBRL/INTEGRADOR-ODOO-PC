@@ -926,7 +926,7 @@
             <button class="btn-back" onclick="mostrarTela('homeSection')">← Voltar</button>
             <div style="display: flex; align-items: center; gap: 15px;">
                 <h2>Pedidos de Vendas</h2>
-                <button class="btn-action" onclick="abrirNovoPedido()">+ Novo Pedido</button>
+                <button class="btn-action" onclick="abrirNovoPedido()" title="Atalho: F3">+ Novo Pedido <span style="opacity:.75; font-size:11px; font-weight:600; margin-left:4px; padding:1px 5px; border:1px solid rgba(255,255,255,.6); border-radius:4px;">F3</span></button>
             </div>
         </div>
 
@@ -2132,6 +2132,19 @@
         if (!barra) return;
         const btn = Array.from(barra.querySelectorAll('button')).find(b => b.textContent.trim() === 'Pesquisar');
         if (btn) { e.preventDefault(); btn.click(); }
+    });
+
+    /* F3 = novo pedido de venda (só na tela de Vendas e sem nenhum pop-up aberto) */
+    document.addEventListener('keydown', e => {
+        if (e.key !== 'F3' || e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) return;
+        const vendas = document.getElementById('vendasSection');
+        if (!vendas || getComputedStyle(vendas).display === 'none') return;
+        e.preventDefault();   // evita a busca do navegador
+        if (e.repeat) return;
+        const custom = document.getElementById('customModal');
+        if (custom && custom.classList.contains('active')) return;
+        if (Array.from(document.querySelectorAll('.modal-overlay')).some(m => getComputedStyle(m).display !== 'none')) return;
+        abrirNovoPedido();
     });
 
     /* ESC = voltar: fecha o pop-up de cima; sem pop-up aberto, volta ao menu principal */
