@@ -1345,7 +1345,7 @@
         
         <div style="display: flex; gap: 12px; flex-wrap: wrap;">
             <div style="flex: 1.3 1 0; min-width: 150px;" class="partner-search-container">
-                <label>Cliente</label>
+                <label>Cliente <a href="#" id="linkTrocarCliente" onclick="iniciarTrocaCliente(); return false;" style="display:none; margin-left:8px; font-size:11px; font-weight:600; color: var(--primary-color); text-decoration: underline;">Trocar cliente</a></label>
                 <input type="text" id="saleCustomerInput" placeholder="Buscar ou criar cliente..." oninput="paraMaiusculo(this); buscarParceiroOdoo(this.value)" autocomplete="off" style="text-transform: uppercase;">
                 <input type="hidden" id="saleCustomerId">
                 <div id="partnerDropdown" class="partner-dropdown"></div>
@@ -4875,7 +4875,8 @@
         renderLines([], true);
         atualizarBotoesAcao({ state: 'draft', name: '' }, null);
 
-        document.getElementById('saleModal').style.display = 'flex';        // cursor já no campo Cliente, para lançar o pedido mais rápido
+        document.getElementById('saleModal').style.display = 'flex';
+        // cursor já no campo Cliente, para lançar o pedido mais rápido
         const campoCliente = document.getElementById('saleCustomerInput');
         campoCliente.focus();
         setTimeout(() => { if (document.getElementById('saleModal').style.display !== 'none') campoCliente.focus(); }, 60);
@@ -4959,6 +4960,10 @@
             });
 
             document.getElementById('saleCustomerInput').disabled = !isCurrentInvoiceEditable;
+            cancelarTrocaCliente(true);
+            clienteDoPedido = { id: currentPartnerId, name: currentPartnerName };
+            vendaTemPagamento = !!invoice && (['paid', 'in_payment', 'partial'].includes(invoice.payment_state) || currentOrderPaid > 0);
+            document.getElementById('linkTrocarCliente').style.display = modoConfirmadoEditavel ? 'inline' : 'none';
             // Lançamento e vencimento podem ser alterados mesmo depois de confirmado (só não no cancelado)
             dueInput.disabled = (order.state === 'cancel');
             orderDateInput.disabled = (order.state === 'cancel');
@@ -5557,7 +5562,7 @@
                 const data = await res.json();
                 
                 // nomes vão em data-* (escapados) e são lidos de volta pelo clique: aspas e apóstrofos não quebram mais
-                let ddHtml = `
+                let ddHtml = trocandoCliente ? '' : `
                     <div class="partner-dropdown-item partner-create-item" data-name="${escHtml(query.trim())}" onclick="abrirModalCriarParceiro(this.dataset.name)">
                         + Criar e Editar "${escHtml(query.trim())}"...
                     </div>
@@ -5619,7 +5624,49 @@
         if (btn && !btn.disabled) btn.click();
     });
 
+    // ---- Trocar o cliente de uma venda já lançada (só o cliente) ----
+    let trocandoCliente = false, clienteDoPedido = null, vendaTemPagamento = false;
+    function iniciarTrocaCliente() {
+        if (trocandoCliente) { cancelarTrocaCliente(); return; }
+        if (vendaTemPagamento) { alert('Esta venda já tem pagamento. Para trocar o cliente, estorne o pagamento primeiro.'); return; }
+        const campo = document.getElementById('saleCustomerInput');
+        trocandoCliente = true;
+        campo.disabled = false; campo.value = ''; campo.placeholder = 'Buscar o novo cliente...';
+        document.getElementById('linkTrocarCliente').innerText = 'Cancelar troca';
+        campo.focus();
+    }
+    function cancelarTrocaCliente(silencioso) {
+        if (!trocandoCliente && silencioso) return;
+        trocandoCliente = false;
+        const campo = document.getElementById('saleCustomerInput');
+        if (clienteDoPedido && modoConfirmadoEditavel) campo.value = clienteDoPedido.name || '';
+        campo.disabled = !(isCurrentInvoiceEditable);
+        campo.placeholder = 'Buscar ou criar cliente...';
+        document.getElementById('partnerDropdown').style.display = 'none';
+        document.getElementById('linkTrocarCliente').innerText = 'Trocar cliente';
+    }
+    async function confirmarTrocaCliente(id, name) {
+        document.getElementById('partnerDropdown').style.display = 'none';
+        const ok = await mostrarConfirmacao(`Trocar o cliente de "${(clienteDoPedido && clienteDoPedido.name) || ''}" para "${name}"?\n\nValores, produtos e datas não mudam.`, 'Trocar cliente');
+        if (!ok) { cancelarTrocaCliente(); return; }
+        try {
+            const res = await fetch('/api/odoo', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'change_sale_partner', order_id: currentOrderId, partner_id: id }) });
+            const data = await res.json();
+            if (!res.ok || data.error) { alert(data.error || 'Não foi possível trocar o cliente.'); cancelarTrocaCliente(); return; }
+            if (data.warnings && data.warnings.length) alert(data.warnings.join('\n'));
+            clienteDoPedido = { id, name: data.partner.name };
+            document.getElementById('saleCustomerId').value = id;
+            cancelarTrocaCliente();
+            document.getElementById('saleCustomerInput').value = data.partner.name;
+            buscarVendas();   // atualiza a lista por trás do pedido
+        } catch (e) {
+            alert('Erro ao trocar o cliente: ' + (e.message || 'erro de conexão'));
+            cancelarTrocaCliente();
+        }
+    }
+
     function selecionarParceiro(id, name) {
+        if (trocandoCliente) return confirmarTrocaCliente(id, name);
         document.getElementById('saleCustomerId').value = id;
         document.getElementById('saleCustomerInput').value = name;
         document.getElementById('partnerDropdown').style.display = 'none';

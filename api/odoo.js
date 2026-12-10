@@ -2090,6 +2090,59 @@ export default async function handler(req, res) {
             return res.status(200).json({ success: true, warnings });
         }
 
+        // AÇÃO: TROCAR O CLIENTE DE UMA VENDA JÁ LANÇADA (só o cliente; valores, produtos e datas não mudam)
+        if (action === "change_sale_partner") {
+            const oid = Number(body.order_id), novoId = Number(body.partner_id);
+            if (!oid || !novoId) return res.status(400).json({ error: "Pedido e novo cliente são obrigatórios." });
+            const ped = ((await execute("sale.order", "read", [[oid]], { fields: ["name", "state", "partner_id", "partner_invoice_id", "partner_shipping_id", "invoice_ids", "picking_ids"] })) || [])[0];
+            if (!ped) return res.status(404).json({ error: "Pedido não encontrado." });
+            if (ped.state === "cancel") return res.status(400).json({ error: "Pedido cancelado não pode ter o cliente trocado." });
+            const antigoId = Array.isArray(ped.partner_id) ? ped.partner_id[0] : ped.partner_id;
+            const antigoNome = Array.isArray(ped.partner_id) ? ped.partner_id[1] : "";
+            if (antigoId === novoId) return res.status(400).json({ error: "Esse já é o cliente do pedido." });
+            const novo = ((await execute("res.partner", "read", [[novoId]], { fields: ["name"] }).catch(() => [])) || [])[0];
+            if (!novo) return res.status(404).json({ error: "Novo cliente não encontrado." });
+
+            // Trava: faturas ativas do pedido. Qualquer pagamento, ou fatura já lançada, impede a troca.
+            const faturas = (ped.invoice_ids || []).length
+                ? (await execute("account.move", "search_read", [[["id", "in", ped.invoice_ids], ["state", "!=", "cancel"]]], { fields: ["id", "name", "state", "payment_state", "amount_total", "amount_residual"] })) || []
+                : [];
+            const comPagamento = faturas.some(f => ["paid", "in_payment", "partial", "reversed"].includes(f.payment_state) || (f.state === "posted" && Number(f.amount_residual) < Number(f.amount_total) - 0.004));
+            if (comPagamento) return res.status(409).json({ error: "Esta venda já tem pagamento. Para trocar o cliente, estorne o pagamento primeiro.", codigo: "TEM_PAGAMENTO" });
+            if (faturas.some(f => f.state === "posted")) return res.status(409).json({ error: "A fatura desta venda já está lançada, por isso o cliente não pode ser trocado por aqui.", codigo: "FATURA_LANCADA" });
+
+            const valsPedido = { partner_id: novoId };
+            if ((Array.isArray(ped.partner_invoice_id) ? ped.partner_invoice_id[0] : ped.partner_invoice_id) === antigoId) valsPedido.partner_invoice_id = novoId;
+            if ((Array.isArray(ped.partner_shipping_id) ? ped.partner_shipping_id[0] : ped.partner_shipping_id) === antigoId) valsPedido.partner_shipping_id = novoId;
+            const valsVoltar = { partner_id: antigoId };
+            if (valsPedido.partner_invoice_id) valsVoltar.partner_invoice_id = antigoId;
+            if (valsPedido.partner_shipping_id) valsVoltar.partner_shipping_id = antigoId;
+
+            try {
+                await execute("sale.order", "write", [[oid], valsPedido]);
+            } catch (e) {
+                return res.status(500).json({ error: "Não foi possível trocar o cliente do pedido: " + e.message });
+            }
+            const feitas = [];
+            try {
+                for (const f of faturas) { await execute("account.move", "write", [[f.id], { partner_id: novoId }]); feitas.push(f.id); }
+            } catch (e) {
+                // desfaz para não deixar pedido e fatura com clientes diferentes
+                for (const id of feitas) await execute("account.move", "write", [[id], { partner_id: antigoId }]).catch(() => {});
+                await execute("sale.order", "write", [[oid], valsVoltar]).catch(() => {});
+                return res.status(500).json({ error: "Não foi possível trocar o cliente na fatura; nada foi alterado. " + e.message });
+            }
+            const warnings = [];
+            try {
+                const picks = (ped.picking_ids || []).length ? (await execute("stock.picking", "search_read", [[["id", "in", ped.picking_ids], ["state", "!=", "cancel"]]], { fields: ["id"] })) || [] : [];
+                for (const pk of picks) await execute("stock.picking", "write", [[pk.id], { partner_id: novoId }]);
+            } catch (e) {
+                warnings.push("Cliente trocado, mas não foi possível atualizar a entrega do estoque: " + e.message);
+            }
+            await execute("sale.order", "message_post", [[oid]], { body: "Cliente alterado de " + antigoNome + " para " + novo.name + " (Integrador)." }).catch(() => {});
+            return res.status(200).json({ success: true, partner: { id: novoId, name: novo.name }, warnings });
+        }
+
         // AÇÃO: ALTERAR LINHAS (ADICIONAR / EXCLUIR / MUDAR QUANTIDADE) E DATAS DE UM PEDIDO JÁ CONFIRMADO
         if (action === "update_sale_lines") {
             const { order_id, lines, removed_line_ids, order_date, due_date, note } = body;
