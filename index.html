@@ -5705,9 +5705,14 @@
             const data = await res.json();
 
             if (data.success) {
-                selecionarParceiro(data.id, data.name);
                 fecharModalParceiro();
-                alert(`Cliente "${data.name}" cadastrado e salvo com sucesso no Odoo!`);
+                if (trocandoCliente) {
+                    // na troca de cliente, a confirmação da troca já vem em seguida (um aviso por cima cancelaria a confirmação)
+                    selecionarParceiro(data.id, data.name);
+                } else {
+                    selecionarParceiro(data.id, data.name);
+                    alert(`Cliente "${data.name}" cadastrado e salvo com sucesso no Odoo!`);
+                }
             } else {
                 alert(data.error || 'Erro ao criar parceiro.');
             }
