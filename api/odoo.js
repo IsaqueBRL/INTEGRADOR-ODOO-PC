@@ -1388,13 +1388,13 @@ export default async function handler(req, res) {
             const accounts = await getCashBankAccounts();
             const accountIds = accounts.map(a => a.id);
             const accountsOut = accounts.map(a => ({ id: a.id, code: a.code, name: a.name }));
-            if (accountIds.length === 0) return res.status(200).json({ result: [], accounts: [], limit: 200 });
+            if (accountIds.length === 0) return res.status(200).json({ result: [], accounts: [], limit: 1000 });
 
             // nome da conta SEM o código (ex.: "ITAÚ - ISAQUE")
             const nameById = {};
             accounts.forEach(a => { nameById[a.id] = a.name; });
 
-            const LIMIT = 200;
+            const LIMIT = 1000;
             const chosen = Number(body.account_id);
             const scopeIds = chosen && accountIds.includes(chosen) ? [chosen] : accountIds;
 

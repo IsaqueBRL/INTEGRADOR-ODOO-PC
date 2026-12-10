@@ -1053,7 +1053,7 @@
             <button onclick="pesquisar('extrato', carregarExtratoFinanceiro)">Pesquisar</button>
             <button onclick="limparFiltrosExtrato()" style="background-color: #777;">Limpar</button>
         </div>
-        <div id="statusExtrato" class="status">Escolha um parceiro, uma conta ou um período para ver as movimentações.</div>
+        <div id="statusExtrato" class="status">Carregando extrato...</div>
         <div class="table-container">
             <table>
                 <thead>
@@ -4581,7 +4581,7 @@
         extratoCarregado = false; extratoDados = [];
         const status = document.getElementById('statusExtrato');
         const results = document.getElementById('resultsExtrato');
-        if (status) status.innerText = 'Escolha um parceiro, uma conta ou um período para ver as movimentações.';
+        if (status) status.innerText = 'Carregando extrato...';
         if (results) results.innerHTML = '';
     }
 
@@ -4657,14 +4657,7 @@
 
         const selConta = document.getElementById('extratoConta');
 
-        // Só mostra o extrato depois que o usuário aplicar algum filtro
-        if (!lerFiltro('extratoParceiro').trim() && !lerFiltro('extratoConta') &&
-            !lerFiltro('extratoDataDe') && !lerFiltro('extratoDataAte')) {
-            extratoCarregado = false; extratoDados = [];
-            status.innerText = 'Escolha um parceiro, uma conta ou um período para ver as movimentações.';
-            results.innerHTML = '';
-            return;
-        }
+        // Sem nenhum filtro (conta "todas", sem datas, sem parceiro) traz TODAS as movimentações do período completo
 
         status.innerText = 'Carregando extrato...';
         const payload = {
