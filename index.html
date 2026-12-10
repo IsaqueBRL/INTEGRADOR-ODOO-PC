@@ -4867,7 +4867,10 @@
         renderLines([], true);
         atualizarBotoesAcao({ state: 'draft', name: '' }, null);
 
-        document.getElementById('saleModal').style.display = 'flex';
+        document.getElementById('saleModal').style.display = 'flex';        // cursor já no campo Cliente, para lançar o pedido mais rápido
+        const campoCliente = document.getElementById('saleCustomerInput');
+        campoCliente.focus();
+        setTimeout(() => { if (document.getElementById('saleModal').style.display !== 'none') campoCliente.focus(); }, 60);
     }
 
     /* 6. DETALHES DO PEDIDO E PAGAMENTO */
