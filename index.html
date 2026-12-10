@@ -423,7 +423,8 @@
         #prodPickerPanel .pp-head span:last-child, #prodPickerPanel .pp-item .pp-q { text-align: right; }
         #prodPickerPanel .pp-list { overflow-y: auto; max-height: 300px; }
         #prodPickerPanel .pp-item { cursor: pointer; font-size: 14px; border-bottom: 1px solid #eee; }
-        #prodPickerPanel .pp-item:hover, #prodPickerPanel .pp-item.sel { background: #f4eef2; }
+        #prodPickerPanel .pp-item:hover, #prodPickerPanel .pp-item.sel, #prodPickerPanel .pp-item.ativo { background: #f4eef2; }
+        #prodPickerPanel .pp-item.ativo { box-shadow: inset 3px 0 0 var(--primary-color); }
         #prodPickerPanel .pp-item .pp-q { font-family: monospace; color: #444; }
         #prodPickerPanel .pp-item .pp-q.warn { color: var(--danger-color); font-family: inherit; font-size: 12px; }
         #prodPickerPanel .pp-empty { padding: 14px; text-align: center; color: #888; font-size: 13px; }
@@ -1884,7 +1885,12 @@
             document.addEventListener('scroll', e => { if (!panel.contains(e.target)) fecharSeletorProduto(); }, true);
             document.getElementById('prodPickerSearch').addEventListener('input', () => montarListaSeletor());
             document.getElementById('prodPickerSearch').addEventListener('keydown', e => {
-                if (e.key === 'Enter') { const first = document.querySelector('#prodPickerList .pp-item'); if (first) first.click(); }
+                const itens = Array.from(document.querySelectorAll('#prodPickerList .pp-item'));
+                const marcar = i => { itens.forEach((el, k) => el.classList.toggle('ativo', k === i)); if (itens[i]) itens[i].scrollIntoView({ block: 'nearest' }); };
+                const atual = itens.findIndex(el => el.classList.contains('ativo'));
+                if (e.key === 'ArrowDown' && itens.length) { e.preventDefault(); marcar(atual < 0 ? 0 : (atual + 1) % itens.length); }
+                else if (e.key === 'ArrowUp' && itens.length) { e.preventDefault(); marcar(atual <= 0 ? itens.length - 1 : atual - 1); }
+                else if (e.key === 'Enter') { const alvo = atual >= 0 ? itens[atual] : itens[0]; if (alvo) alvo.click(); }
             });
         }
         prodPickerSelect = sel;
