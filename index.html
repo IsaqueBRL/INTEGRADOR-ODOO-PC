@@ -5562,7 +5562,7 @@
                 const data = await res.json();
                 
                 // nomes vão em data-* (escapados) e são lidos de volta pelo clique: aspas e apóstrofos não quebram mais
-                let ddHtml = trocandoCliente ? '' : `
+                let ddHtml = `
                     <div class="partner-dropdown-item partner-create-item" data-name="${escHtml(query.trim())}" onclick="abrirModalCriarParceiro(this.dataset.name)">
                         + Criar e Editar "${escHtml(query.trim())}"...
                     </div>

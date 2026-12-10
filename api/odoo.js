@@ -739,6 +739,29 @@ export default async function handler(req, res) {
             await execute("account.move", "write", [[Number(invoiceId)], { invoice_date: invoiceDate }]);
         };
 
+        // "Data da fatura" = data do pedido (no fuso da loja), sempre. Só faturas provisórias podem ter a data mudada;
+        // devolve avisos para as já lançadas que estejam com data diferente.
+        const dataLocalDoPedido = async (orderId) => {
+            const ped = await execute("sale.order", "read", [[Number(orderId)]], { fields: ["date_order", "invoice_ids"] });
+            const o = ped && ped[0];
+            if (!o || !o.date_order) return { dia: null, ids: [] };
+            const dia = new Intl.DateTimeFormat("en-CA", { timeZone: PROMO_TZ, year: "numeric", month: "2-digit", day: "2-digit" })
+                .format(new Date(String(o.date_order).replace(" ", "T") + "Z"));
+            return { dia, ids: o.invoice_ids || [] };
+        };
+        const sincronizarDataDaFatura = async (orderId) => {
+            const avisos = [];
+            const { dia, ids } = await dataLocalDoPedido(orderId);
+            if (!dia || !ids.length) return avisos;
+            const faturas = (await execute("account.move", "search_read", [[["id", "in", ids], ["state", "!=", "cancel"]]], { fields: ["id", "name", "state", "invoice_date"] })) || [];
+            for (const f of faturas) {
+                if (f.invoice_date === dia) continue;
+                if (f.state === "draft") await execute("account.move", "write", [[f.id], { invoice_date: dia }]);
+                else avisos.push("A fatura " + f.name + " já está lançada e mantém a data " + (f.invoice_date || "") + ".");
+            }
+            return avisos;
+        };
+
         // Mantém a(s) fatura(s) PROVISÓRIA(S) (rascunho) do pedido idênticas às linhas do pedido de venda:
         // atualiza quantidade/preço/desconto, cria as linhas novas e apaga as que saíram do pedido.
         // Faturas já lançadas (posted) nunca são mexidas aqui.
@@ -1089,7 +1112,10 @@ export default async function handler(req, res) {
             if (fat[0].state !== "draft") return false;
             const peds = await execute("sale.order", "search_read", [[["invoice_ids", "in", [invoiceId]]]], { fields: ["id"] });
             for (const p of (peds || [])) await sincronizarFaturaProvisoriaComPedido(p.id);
-            if (invoiceDate) await execute("account.move", "write", [[invoiceId], { invoice_date: invoiceDate }]);
+            // a data da fatura é sempre a do pedido; a data recebida só vale se não houver pedido ligado
+            let datou = false;
+            for (const p of (peds || [])) { await sincronizarDataDaFatura(p.id).catch(() => {}); datou = true; }
+            if (invoiceDate && !datou) await execute("account.move", "write", [[invoiceId], { invoice_date: invoiceDate }]);
             await execute("account.move", "action_post", [[invoiceId]]);
             return true;
         };
@@ -2087,6 +2113,9 @@ export default async function handler(req, res) {
                     warnings.push("Datas do pedido salvas, mas não foi possível atualizar a fatura: " + e.message);
                 }
             }
+            // a data da fatura acompanha a data do pedido
+            try { (await sincronizarDataDaFatura(oid)).forEach(a => warnings.push(a)); }
+            catch (e) { warnings.push("Datas do pedido salvas, mas não foi possível atualizar a data da fatura: " + e.message); }
             return res.status(200).json({ success: true, warnings });
         }
 
@@ -2302,6 +2331,11 @@ export default async function handler(req, res) {
                 } catch (e) { /* aviso é só informativo */ }
             }
 
+            if (order_date) {
+                try { (await sincronizarDataDaFatura(oid)).forEach(a => warnings.push(a)); }
+                catch (e) { warnings.push("Pedido alterado, mas não foi possível atualizar a data da fatura: " + e.message); }
+            }
+
             await religar();
             return res.status(200).json({ success: true, warnings });
         }
@@ -2322,6 +2356,7 @@ export default async function handler(req, res) {
                     const ped = await execute("sale.order", "read", [[Number(order_id)]], { fields: ["validity_date"] });
                     await aplicarVencimentoNaFatura(invoiceIds[0], ped && ped[0] && ped[0].validity_date);
                 } catch (e) { /* o vencimento pode ser ajustado na fatura */ }
+                await sincronizarDataDaFatura(order_id).catch(() => {});
                 return res.status(200).json({ success: true, invoice_id: invoiceIds[0] });
             } catch (e) {
                 const diag = await diagnosticarPedidoSemFatura(order_id);
