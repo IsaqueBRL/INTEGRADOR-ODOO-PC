@@ -240,6 +240,11 @@
         .btn-add-produto .mais { font-size: 17px; margin-right: 6px; vertical-align: -1px; opacity: .9; }
         .qtd-badge { display: inline-block; background: #eef0f3; border: 1px solid #d6dae0; border-radius: 6px; padding: 4px 10px; font-size: 12.5px; font-weight: 600; color: #444; cursor: default; white-space: nowrap; }
         .dias-pago { color: #1e7a34; font-weight: 600; }
+        .pg-quads { display: inline-flex; gap: 5px; align-items: center; vertical-align: middle; }
+        .pg-quad { width: 16px; height: 16px; border-radius: 3px; background: #2e9e4b; display: inline-block; cursor: default; }
+        .pg-quad:hover { background: #1e7a34; }
+        .pg-mais { font-size: 12px; font-weight: 700; color: #1e7a34; }
+        .dias-parcial-hover { cursor: default; }
         .qtd-badge:hover { background: #e2e6ea; }
         .obs-icone { display: inline-block; margin-left: 18px; cursor: default; color: #333; line-height: 1; vertical-align: middle; }
         .obs-icone svg { display: block; }
@@ -3899,9 +3904,20 @@
     }
 
     // Quantos dias faltam para a fatura vencer (azul = longe, amarelo = perto até 3 dias, vermelho = vencida)
+    const pgReais = v => 'R$ ' + Number(v || 0).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
     function diasParaVencer(sale) {
         const vazio = { texto: '-', cls: '', sort: '' };
         // venda paga: mostra o dia em que foi paga (último pagamento)
+        const pgs = Array.isArray(sale.payments) ? sale.payments : [];
+        if (sale.state !== 'cancel' && sale.payment_summary === 'pago' && pgs.length >= 2) {
+            // pagou em mais de uma vez: um quadradinho verde por pagamento (a telinha mostra data e valor de cada um)
+            const ult = pgs[pgs.length - 1].date;
+            const MAX = 4;
+            const quads = pgs.slice(0, MAX).map((pg, i) => `<span class="pg-quad" data-sale-id="${sale.id}" data-idx="${i}"></span>`).join('');
+            const mais = pgs.length > MAX ? `<span class="pg-mais pg-quad-mais" data-sale-id="${sale.id}" data-idx="${MAX}">+${pgs.length - MAX}</span>` : '';
+            const copia = 'Pago: ' + pgs.map(pg => formatarDataISO(pg.date) + ' ' + pgReais(pg.valor)).join('; ');
+            return { texto: '', html: `<span class="pg-quads">${quads}${mais}</span><span style="display:none">${escHtml(copia)}</span>`, cls: '', sort: '8' + String(ult).replace(/-/g, '') };
+        }
         if (sale.state !== 'cancel' && sale.payment_summary === 'pago' && sale.paid_date) {
             return { texto: 'Pago em ' + formatarDataISO(sale.paid_date), cls: 'dias-pago', sort: '8' + String(sale.paid_date).replace(/-/g, '') };
         }
@@ -3912,9 +3928,12 @@
         const venc = new Date(p[0], p[1] - 1, p[2]);
         const d = Math.round((venc - hoje) / 86400000);
         const sort = String(d + 100000).padStart(7, '0');
-        if (d < 0) return { texto: `Vencida há ${-d} dia${d === -1 ? '' : 's'}`, cls: 'dias-vencida', sort };
-        if (d === 0) return { texto: 'Vence hoje', cls: 'dias-perto', sort };
-        return { texto: `${d} dia${d === 1 ? '' : 's'}`, cls: d <= 3 ? 'dias-perto' : 'dias-longe', sort };
+        // venda paga em parte: o texto de vencimento continua e, ao passar o mouse, aparecem os pagamentos já feitos
+        const extra = (sale.payment_summary === 'parcial' && pgs.length) ? ' dias-parcial-hover' : '';
+        const dado = extra ? ` data-sale-id="${sale.id}"` : '';
+        if (d < 0) return { texto: `Vencida há ${-d} dia${d === -1 ? '' : 's'}`, cls: 'dias-vencida' + extra, attrs: dado, sort };
+        if (d === 0) return { texto: 'Vence hoje', cls: 'dias-perto' + extra, attrs: dado, sort };
+        return { texto: `${d} dia${d === 1 ? '' : 's'}`, cls: (d <= 3 ? 'dias-perto' : 'dias-longe') + extra, attrs: dado, sort };
     }
 
     function getPaymentSummaryMeta(summary) {
@@ -4065,6 +4084,7 @@
     }
 
     let vendasReqId = 0;
+    const vendasPagamentos = {};   // pagamentos de cada venda (telinha da coluna SOBRE DIAS)
     const vendasObs = {};   // observações de cada pedido (caderninho ao lado do número)
     const vendasItens = {}; // produtos de cada pedido da lista (para a telinha flutuante da coluna QUANTIDADE)
 
@@ -4079,6 +4099,21 @@
                 const txt = vendasObs[badge.dataset.saleId] || '';
                 if (!txt) { tip.style.display = 'none'; return; }
                 tip.innerHTML = '<div class="obs-titulo">OBSERVAÇÕES</div><div class="obs-texto">' + esc(txt) + '</div>';
+            } else if (badge.classList.contains('pg-quad') || badge.classList.contains('pg-quad-mais')) {
+                // quadradinho de pagamento: data e valor daquele pagamento (o "+N" mostra os que não couberam)
+                const dados = vendasPagamentos[badge.dataset.saleId];
+                if (!dados) { tip.style.display = 'none'; return; }
+                const idx = Number(badge.dataset.idx);
+                const lista = badge.classList.contains('pg-quad-mais') ? dados.lista.slice(idx) : [dados.lista[idx]];
+                tip.innerHTML = '<table><thead><tr><th>PAGAMENTO</th><th>VALOR</th></tr></thead><tbody>' +
+                    lista.map(pg => `<tr><td>${esc(formatarDataISO(pg.date))}</td><td>${esc(pgReais(pg.valor))}</td></tr>`).join('') + '</tbody></table>';
+            } else if (badge.classList.contains('dias-parcial-hover')) {
+                // venda paga em parte: todos os pagamentos já feitos e o que falta
+                const dados = vendasPagamentos[badge.dataset.saleId];
+                if (!dados) { tip.style.display = 'none'; return; }
+                tip.innerHTML = '<table><thead><tr><th>PAGAMENTO</th><th>VALOR</th></tr></thead><tbody>' +
+                    dados.lista.map(pg => `<tr><td>${esc(formatarDataISO(pg.date))}</td><td>${esc(pgReais(pg.valor))}</td></tr>`).join('') +
+                    (dados.falta ? `<tr><td style="color:#b42318">Falta pagar</td><td style="color:#b42318">${esc(pgReais(dados.falta))}</td></tr>` : '') + '</tbody></table>';
             } else if (badge.classList.contains('valor-parcial')) {
                 // venda com pagamento parcial: a coluna mostra o que falta; aqui aparece o valor total da venda
                 tip.innerHTML = '<table><thead><tr><th>VENDA</th><th>VALOR</th></tr></thead><tbody>' +
@@ -4103,11 +4138,11 @@
             tip.style.top = top + 'px';
         }
         document.addEventListener('mouseover', e => {
-            const b = e.target.closest && e.target.closest('.qtd-badge, .valor-parcial, .obs-icone');
+            const b = e.target.closest && e.target.closest('.qtd-badge, .valor-parcial, .obs-icone, .pg-quad, .pg-quad-mais, .dias-parcial-hover');
             if (b) mostrar(b);
         });
         document.addEventListener('mouseout', e => {
-            const b = e.target.closest && e.target.closest('.qtd-badge, .valor-parcial, .obs-icone');
+            const b = e.target.closest && e.target.closest('.qtd-badge, .valor-parcial, .obs-icone, .pg-quad, .pg-quad-mais, .dias-parcial-hover');
             if (b) tip.style.display = 'none';
         });
         window.addEventListener('scroll', () => { tip.style.display = 'none'; }, true);
@@ -4158,6 +4193,7 @@
             let html = "";
             Object.keys(vendasItens).forEach(k => { delete vendasItens[k]; });
             Object.keys(vendasObs).forEach(k => { delete vendasObs[k]; });
+            Object.keys(vendasPagamentos).forEach(k => { delete vendasPagamentos[k]; });
             Object.keys(vendasDados).forEach(k => { delete vendasDados[k]; });
             vendasSel.clear(); vendasAncora = null;
 
@@ -4173,6 +4209,7 @@
                 vendasItens[sale.id] = itens;
                 const obsTxt = String(sale.obs || '').trim();
                 if (obsTxt) vendasObs[sale.id] = obsTxt;
+                if (Array.isArray(sale.payments) && sale.payments.length) vendasPagamentos[sale.id] = { lista: sale.payments, falta: sale.open_amount };
                 vendasDados[sale.id] = { id: sale.id, name: orderNum, cliente: clientName, state: sale.state, invs: Array.isArray(sale.invs) ? sale.invs : [] };
 
                 html += `
@@ -4184,7 +4221,7 @@
                         <td>${escHtml(clientName)}</td>
                         <td><span class="status-badge ${stMeta.cls}">${stMeta.label}</span></td>
                         <td data-sort="${sale.due_date || ''}">${sale.due_date ? formatarDataISO(sale.due_date) : '-'}</td>
-                        <td data-sort="${dias.sort}"><span class="${dias.cls}">${dias.texto}</span></td>
+                        <td data-sort="${dias.sort}">${dias.html || `<span class="${dias.cls}"${dias.attrs || ''}>${dias.texto}</span>`}</td>
                         <td data-sort="${String(itens.length).padStart(5, '0')}"><span class="qtd-badge" data-sale-id="${sale.id}">${itens.length} produto${itens.length === 1 ? '' : 's'}</span></td>
                         ${celulaValorVenda(total, sale.open_amount)}
                     </tr>

@@ -2832,18 +2832,43 @@ export default async function handler(req, res) {
             let invoiceMap = {};
             (invoices || []).forEach(inv => { invoiceMap[inv.id] = inv; });
 
-            // Data do pagamento (coluna "Sobre dias" das vendas pagas): a data do último pagamento ligado às faturas pagas.
-            // Enfeite: se falhar, a lista sai igual, só sem a data.
-            const dataPagamentoPorFatura = {};
+            // Pagamentos de cada fatura (coluna "Sobre dias"): data e quanto cada pagamento abateu DESTA fatura.
+            // Só contam pagamentos em vigor (account.payment lançado); pagamento estornado/cancelado não aparece.
+            // Enfeite: se falhar, a lista sai igual, só sem as datas.
+            const pagamentosPorFatura = {};
             try {
-                const idsPagas = (invoices || []).filter(i => i.state !== "cancel" && (i.payment_state === "paid" || i.payment_state === "in_payment")).map(i => i.id);
-                if (idsPagas.length > 0) {
-                    const pgs = await execute("account.payment", "search_read", [[["reconciled_invoice_ids", "in", idsPagas], ["state", "in", ["posted", "paid", "in_process"]]]], { fields: ["date", "reconciled_invoice_ids"] });
-                    (pgs || []).forEach(pg => (pg.reconciled_invoice_ids || []).forEach(fid => {
-                        if (!dataPagamentoPorFatura[fid] || String(pg.date) > dataPagamentoPorFatura[fid]) dataPagamentoPorFatura[fid] = String(pg.date);
-                    }));
+                const idsComPg = (invoices || []).filter(i => i.state !== "cancel" && ["paid", "in_payment", "partial"].includes(i.payment_state)).map(i => i.id);
+                if (idsComPg.length > 0) {
+                    const linhasR = (await execute("account.move.line", "search_read", [[["move_id", "in", idsComPg], ["account_id.account_type", "=", "asset_receivable"]]], { fields: ["id", "move_id"] })) || [];
+                    const faturaDaLinha = {};
+                    linhasR.forEach(l => { faturaDaLinha[l.id] = l.move_id[0]; });
+                    const idsL = Object.keys(faturaDaLinha).map(Number);
+                    const parciais = idsL.length
+                        ? (await execute("account.partial.reconcile", "search_read", [["|", ["debit_move_id", "in", idsL], ["credit_move_id", "in", idsL]]], { fields: ["debit_move_id", "credit_move_id", "amount"] })) || []
+                        : [];
+                    const contraDe = pa => (faturaDaLinha[pa.debit_move_id[0]] ? pa.credit_move_id[0] : pa.debit_move_id[0]);
+                    const linhasContra = parciais.length ? (await execute("account.move.line", "read", [[...new Set(parciais.map(contraDe))]], { fields: ["id", "move_id"] })) || [] : [];
+                    const moveDaContra = {};
+                    linhasContra.forEach(l => { moveDaContra[l.id] = l.move_id[0]; });
+                    const movesContra = [...new Set(Object.values(moveDaContra))];
+                    const pgs = movesContra.length
+                        ? (await execute("account.payment", "search_read", [[["move_id", "in", movesContra], ["state", "in", ["posted", "paid", "in_process"]]]], { fields: ["move_id", "date"] })) || []
+                        : [];
+                    const dataDoMove = {};
+                    pgs.forEach(pg => { dataDoMove[Array.isArray(pg.move_id) ? pg.move_id[0] : pg.move_id] = String(pg.date); });
+                    const acum = {};   // fatura -> move do pagamento -> valor
+                    parciais.forEach(pa => {
+                        const fid = faturaDaLinha[pa.debit_move_id[0]] || faturaDaLinha[pa.credit_move_id[0]];
+                        const mid = moveDaContra[contraDe(pa)];
+                        if (!fid || !mid || !dataDoMove[mid]) return;
+                        const a = (acum[fid] = acum[fid] || {});
+                        a[mid] = (a[mid] || 0) + Number(pa.amount);
+                    });
+                    Object.keys(acum).forEach(fid => {
+                        pagamentosPorFatura[fid] = Object.keys(acum[fid]).map(mid => ({ date: dataDoMove[mid], valor: Math.round(acum[fid][mid] * 100) / 100 }));
+                    });
                 }
-            } catch (e) { /* sem a data de pagamento */ }
+            } catch (e) { /* sem as datas de pagamento */ }
 
             const filtrados = (orders || []).map(o => {
                 const invs = (o.invoice_ids || []).map(id => invoiceMap[id]).filter(Boolean);
@@ -2873,9 +2898,9 @@ export default async function handler(req, res) {
                     total: Number(i.amount_total) || 0, residual: Number(i.amount_residual) || 0
                 }));
                 // observações em texto simples (o Odoo guarda em HTML) para o caderninho da lista
-                const datasPg = vivas.map(i => dataPagamentoPorFatura[i.id]).filter(Boolean).sort();
-                const paidDate = paymentSummary === "pago" && datasPg.length ? datasPg[datasPg.length - 1] : null;
-                return { ...o, note: undefined, obs: observacaoParaTexto(o.note), paid_date: paidDate, payment_summary: paymentSummary, due_date: dueDate, open_amount: openAmount, invs: invsAtivas, items: [] };
+                const pagamentos = vivas.flatMap(i => pagamentosPorFatura[i.id] || []).sort((a, b) => a.date < b.date ? -1 : a.date > b.date ? 1 : 0);
+                const paidDate = paymentSummary === "pago" && pagamentos.length ? pagamentos[pagamentos.length - 1].date : null;
+                return { ...o, note: undefined, obs: observacaoParaTexto(o.note), paid_date: paidDate, payments: pagamentos, payment_summary: paymentSummary, due_date: dueDate, open_amount: openAmount, invs: invsAtivas, items: [] };
             }).filter(o => {
                 if (statusSel.length === 0) return true;
                 // o pedido entra se casar com QUALQUER um dos status escolhidos
