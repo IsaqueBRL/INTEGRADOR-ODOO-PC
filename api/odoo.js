@@ -489,6 +489,22 @@ export default async function handler(req, res) {
             }
             return null;
         };
+        // Conta a receber padrão dos clientes NOVOS: 1.01.02.02.01 (Duplicatas a Receber)
+        const CONTA_RECEBER_CLIENTE_NOVO = "1.01.02.02.01";
+        const criarClienteComContaReceber = async (vals) => {
+            let contaId = null;
+            try {
+                contaId = await cached("conta_receber_cliente_novo", TTL_LONG, async () => {
+                    const a = await execute("account.account", "search_read", [[["code", "=", CONTA_RECEBER_CLIENTE_NOVO]]], { fields: ["id"], limit: 1 });
+                    return a && a[0] ? a[0].id : 0;
+                });
+            } catch (e) { contaId = null; }
+            if (contaId) {
+                try { return await execute("res.partner", "create", [{ ...vals, property_account_receivable_id: contaId }]); }
+                catch (e) { /* se o Odoo recusar a conta, cria o cliente como antes */ }
+            }
+            return await execute("res.partner", "create", [vals]);
+        };
         const applyForcedAccountToInvoice = async (invoiceId) => {
             const accountId = await resolveForcedAccountId();
             if (!accountId) return;
@@ -2564,7 +2580,7 @@ export default async function handler(req, res) {
                 if (achados && achados.length > 0) { pid = achados[0].id; nome = achados[0].name; }
                 else {
                     if (operation === "remove") return res.status(400).json({ error: "Cliente não encontrado: não há crédito para retirar." });
-                    pid = await execute("res.partner", "create", [{ name: nome, customer_rank: 1 }]);
+                    pid = await criarClienteComContaReceber({ name: nome, customer_rank: 1 });
                     criado = true;
                 }
             } else {
@@ -2640,12 +2656,12 @@ export default async function handler(req, res) {
 
             // Padrão do sistema: nome do cliente sempre em MAIÚSCULO
             const nomeMaiusculo = name.trim().toLocaleUpperCase("pt-BR");
-            const newPartnerId = await execute("res.partner", "create", [{
+            const newPartnerId = await criarClienteComContaReceber({
                 name: nomeMaiusculo,
                 email: email ? email.trim() : false,
                 phone: phone ? phone.trim() : false,
                 customer_rank: 1
-            }]);
+            });
 
             return res.status(200).json({ success: true, id: newPartnerId, name: nomeMaiusculo });
         }
