@@ -3220,18 +3220,12 @@ export default async function handler(req, res) {
             const diario = (diarios || []).find(j => j.code === "MISC") || (diarios || []).find(j => /opera[cç][oõ]es diversas/i.test(j.name || "")) || (diarios || [])[0];
             if (!diario) return res.status(400).json({ error: 'Diário "Operações diversas" não encontrado no Odoo.' });
 
-            // contrapartida: conta 1.01.01.04.01 "Numerários em Trânsito" (a mesma usada nos ajustes feitos à mão no Odoo).
+            // contrapartida: Entrada de saldo = 999001 "Ganho de diferença de caixa"; Saída de saldo = 999002 "Perda de diferença de caixa".
             // Procura pelo CÓDIGO: o nome é traduzido e muda conforme o idioma do usuário da API.
-            const CODIGO_CONTRAPARTIDA = "1.01.01.04.01";
-            let contra = await execute("account.account", "search_read", [[["code", "=", CODIGO_CONTRAPARTIDA]]], { fields: ["id", "code", "name"], limit: 1 }).catch(() => []);
-            if (!contra || contra.length === 0) {
-                contra = await execute("account.account", "search_read", [[["code", "=like", CODIGO_CONTRAPARTIDA + "%"]]], { fields: ["id", "code", "name"], limit: 5, order: "code asc" }).catch(() => []);
-            }
-            if (!contra || contra.length === 0) {
-                const alt = await execute("account.account", "search_read", [[["name", "ilike", "Numer"], ["name", "ilike", "nsito"]]], { fields: ["id", "code", "name"], limit: 10, order: "code asc" }).catch(() => []);
-                contra = (alt || []).filter(a => !/pos/i.test(a.name));
-            }
-            if (!contra || contra.length === 0) return res.status(400).json({ error: 'Conta de contrapartida ' + CODIGO_CONTRAPARTIDA + ' (Numerários em Trânsito) não encontrada no plano de contas.' });
+            const CODIGO_CONTRAPARTIDA = operation === "in" ? "999001" : "999002";
+            const NOME_CONTRAPARTIDA = operation === "in" ? "Ganho de diferença de caixa" : "Perda de diferença de caixa";
+            const contra = await execute("account.account", "search_read", [[["code", "=", CODIGO_CONTRAPARTIDA]]], { fields: ["id", "code", "name"], limit: 1 }).catch(() => []);
+            if (!contra || contra.length === 0) return res.status(400).json({ error: 'Conta de contrapartida ' + CODIGO_CONTRAPARTIDA + ' (' + NOME_CONTRAPARTIDA + ') não encontrada no plano de contas.' });
 
             // data do painel (fuso do usuário); se fugir de ±1 dia do servidor, usa a do servidor
             const serverToday = new Date().toISOString().slice(0, 10);
