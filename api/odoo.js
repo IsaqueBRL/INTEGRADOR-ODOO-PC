@@ -1438,8 +1438,25 @@ export default async function handler(req, res) {
                 console.warn("read_group de contas a receber/pagar indisponível, usando a busca antiga:", e.message);
                 return somarLegado(tipos, neg);
             });
+            // A RECEBER = igual ao Balanço Patrimonial do Odoo: saldo da conta 1.01.02.02.01 (Duplicatas a Receber),
+            // só lançamentos publicados. Já desconta créditos/pagamentos soltos de clientes e ignora faturas provisórias.
+            const receberDoBalanco = async () => {
+                const base = [["account_id.code", "=", CONTA_RECEBER_CLIENTE_NOVO], ["parent_state", "=", "posted"], ["date", "<=", hoje]];
+                const [gTotal, gVencido, gAberto] = await Promise.all([
+                    execute("account.move.line", "read_group", [base, ["balance:sum"], []], { lazy: false }),
+                    execute("account.move.line", "read_group", [[...base, ["reconciled", "=", false], ["amount_residual", ">", 0], ["date_maturity", "<", hoje]], ["amount_residual:sum"], []], { lazy: false }),
+                    execute("account.move.line", "read_group", [[...base, ["reconciled", "=", false], ["amount_residual", ">", 0], ["move_id.move_type", "in", ["out_invoice", "out_receipt"]]], ["amount_residual:sum"], []], { lazy: false })
+                ]);
+                const soma = (g, campo) => (g || []).reduce((a, x) => a + (Number(x[campo]) || 0), 0);
+                const qtd = (gAberto || []).reduce((a, x) => a + (Number(x.__count) || 0), 0);
+                return { total: arred2(soma(gTotal, "balance")), vencido: arred2(soma(gVencido, "amount_residual")), qtd };
+            };
+            const receberOuAntigo = () => receberDoBalanco().catch(e => {
+                console.warn("saldo da conta a receber indisponível, usando as faturas:", e.message);
+                return somar(["out_invoice", "out_refund", "out_receipt"], ["out_refund"]);
+            });
             const [receber, pagar] = await Promise.all([
-                somar(["out_invoice", "out_refund", "out_receipt"], ["out_refund"]),
+                receberOuAntigo(),
                 somar(["in_invoice", "in_refund", "in_receipt"], ["in_refund"])
             ]);
             return res.status(200).json({ receber, pagar });
