@@ -6372,13 +6372,16 @@
                 ? Math.max(0, Math.round(((invoice.amount_total || 0) - (invoice.amount_residual || 0)) * 100) / 100)
                 : 0;
 
-            const isEditable = invoice.state === 'draft';
+            // Fatura lançada e sem pagamento continua editável (o servidor a reabre, edita e relança sozinho)
+            const semPagamento = invoice.state === 'posted' && invoice.payment_state === 'not_paid'
+                && Math.abs((invoice.amount_residual || 0) - (invoice.amount_total || 0)) < 0.005;
+            const isEditable = invoice.state === 'draft' || semPagamento;
             const isPaid = invoice.payment_state === 'paid' || invoice.payment_state === 'in_payment';
 
             document.getElementById('invoiceModalTitle').innerText = `Fatura ${invoice.name || ''}`;
             document.getElementById('ribbonPagoInvoiceBadge').style.display = isPaid ? 'block' : 'none';
 
-            const statusMeta = getInvoiceStatusMeta(invoice.state);
+            const statusMeta = getInvoiceStatusMeta(isEditable ? 'draft' : invoice.state);
             const badge = document.getElementById('invoiceStatusBadge');
             badge.innerText = statusMeta.label;
             badge.className = `status-badge ${statusMeta.cls}`;

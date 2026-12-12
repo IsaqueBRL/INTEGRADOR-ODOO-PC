@@ -730,7 +730,69 @@ export default async function handler(req, res) {
         // A fatura é criada sem condição de pagamento, então esse campo fica livre para receber a data.
         const aplicarVencimentoNaFatura = async (invoiceId, dueDate) => {
             if (!invoiceId || !dueDate) return;
+            const f = ((await execute("account.move", "read", [[Number(invoiceId)]], { fields: ["state", "move_type", "payment_state", "amount_total", "amount_residual", "invoice_date_due"] }).catch(() => [])) || [])[0];
+            if (f && faturaLancadaSemPagamento(f)) {
+                if (f.invoice_date_due === dueDate) return;
+                return comFaturaReaberta(Number(invoiceId), () => execute("account.move", "write", [[Number(invoiceId)], { invoice_date_due: dueDate }]));
+            }
             await execute("account.move", "write", [[Number(invoiceId)], { invoice_date_due: dueDate }]);
+        };
+
+        // ---- Fatura LANÇADA na confirmação; reaberta (Provisório) só por baixo dos panos para qualquer ajuste ----
+        // Só reabre fatura de venda lançada, SEM nenhum pagamento/crédito aplicado: o "Voltar para provisório" do Odoo
+        // desfaz as conciliações, então fatura com pagamento nunca é reaberta.
+        const faturaLancadaSemPagamento = (f) => !!f && f.state === "posted" && f.move_type === "out_invoice"
+            && f.payment_state === "not_paid" && Math.abs((Number(f.amount_residual) || 0) - (Number(f.amount_total) || 0)) < 0.005;
+        const CAMPOS_FATURA_ESTADO = ["id", "name", "state", "move_type", "payment_state", "amount_total", "amount_residual"];
+
+        // Volta ao Provisório as faturas lançadas e sem pagamento do pedido. Devolve os ids reabertos.
+        const reabrirFaturasLivres = async (orderId) => {
+            const ped = await execute("sale.order", "read", [[Number(orderId)]], { fields: ["invoice_ids"] });
+            const ids = (ped && ped[0] && ped[0].invoice_ids) || [];
+            if (!ids.length) return [];
+            const fats = (await execute("account.move", "search_read", [[["id", "in", ids], ["state", "=", "posted"], ["move_type", "=", "out_invoice"]]], { fields: CAMPOS_FATURA_ESTADO })) || [];
+            const reabertas = [];
+            for (const f of fats) {
+                if (!faturaLancadaSemPagamento(f)) continue;
+                await execute("account.move", "button_draft", [[f.id]]);
+                reabertas.push(f.id);
+            }
+            return reabertas;
+        };
+        // Lança de novo as faturas reabertas. Devolve avisos (texto) das que não puderam ser relançadas.
+        const relancarFaturas = async (ids) => {
+            const avisos = [];
+            for (const id of (ids || [])) {
+                try {
+                    const st = await execute("account.move", "read", [[id]], { fields: ["state", "name"] });
+                    if (st && st[0] && st[0].state === "draft") await execute("account.move", "action_post", [[id]]);
+                } catch (e) {
+                    avisos.push("A fatura ficou Provisória (não foi possível lançá-la de novo): " + e.message);
+                }
+            }
+            return avisos;
+        };
+        // Roda a edição com a fatura Provisória; se estava lançada (sem pagamento), reabre antes e relança depois.
+        const comFaturaReaberta = async (invoiceId, fn) => {
+            const f = ((await execute("account.move", "read", [[Number(invoiceId)]], { fields: CAMPOS_FATURA_ESTADO })) || [])[0];
+            if (!f) throw new Error("Fatura não encontrada.");
+            if (f.state === "draft") return await fn();
+            if (!faturaLancadaSemPagamento(f)) throw new Error("Só é possível alterar uma fatura sem pagamento.");
+            await execute("account.move", "button_draft", [[f.id]]);
+            let resultado, erro = null;
+            try { resultado = await fn(); } catch (e) { erro = e; }
+            const avisos = await relancarFaturas([f.id]);
+            if (erro) throw erro;
+            if (avisos.length) throw new Error(avisos[0]);
+            return resultado;
+        };
+        // Lança uma fatura recém-criada (na confirmação). Devolve null se lançou, ou o texto do aviso.
+        const lancarFaturaNova = async (invoiceId) => {
+            try {
+                const st = await execute("account.move", "read", [[Number(invoiceId)]], { fields: ["state"] });
+                if (st && st[0] && st[0].state === "draft") await execute("account.move", "action_post", [[Number(invoiceId)]]);
+                return null;
+            } catch (e) { return e.message; }
         };
 
         // Coloca a data de "Lançamento" escolhida na tela no campo "Data da fatura" (invoice_date) da fatura provisória.
@@ -753,10 +815,11 @@ export default async function handler(req, res) {
             const avisos = [];
             const { dia, ids } = await dataLocalDoPedido(orderId);
             if (!dia || !ids.length) return avisos;
-            const faturas = (await execute("account.move", "search_read", [[["id", "in", ids], ["state", "!=", "cancel"]]], { fields: ["id", "name", "state", "invoice_date"] })) || [];
+            const faturas = (await execute("account.move", "search_read", [[["id", "in", ids], ["state", "!=", "cancel"]]], { fields: [...CAMPOS_FATURA_ESTADO, "invoice_date"] })) || [];
             for (const f of faturas) {
                 if (f.invoice_date === dia) continue;
                 if (f.state === "draft") await execute("account.move", "write", [[f.id], { invoice_date: dia }]);
+                else if (faturaLancadaSemPagamento(f)) await comFaturaReaberta(f.id, () => execute("account.move", "write", [[f.id], { invoice_date: dia }]));
                 else avisos.push("A fatura " + f.name + " já está lançada e mantém a data " + (f.invoice_date || "") + ".");
             }
             return avisos;
@@ -772,8 +835,10 @@ export default async function handler(req, res) {
             const ids = (ped && ped[0] && ped[0].invoice_ids) || [];
             if (ids.length === 0) return;
 
-            const rascunhos = await execute("account.move", "search_read", [[["id", "in", ids], ["state", "=", "draft"], ["move_type", "=", "out_invoice"]]], { fields: ["id"] });
-            if (!rascunhos || rascunhos.length === 0) return;
+            // rascunhos + lançadas sem pagamento (estas são reabertas e relançadas só se houver diferença)
+            const candidatas = await execute("account.move", "search_read", [[["id", "in", ids], ["state", "in", ["draft", "posted"]], ["move_type", "=", "out_invoice"]]], { fields: CAMPOS_FATURA_ESTADO });
+            const rascunhos = (candidatas || []).filter(f => f.state === "draft" || faturaLancadaSemPagamento(f));
+            if (rascunhos.length === 0) return;
 
             // Nomes dos campos mudam entre versões do Odoo (tax_id/tax_ids, product_uom/product_uom_id)
             let defsSol = {};
@@ -823,10 +888,12 @@ export default async function handler(req, res) {
                     }
                 }
 
-                if (cmds.length > 0) {
-                    await execute("account.move", "write", [[f.id], { invoice_line_ids: cmds }]);
-                }
-                await applyForcedAccountToInvoice(f.id);
+                const aplicar = async () => {
+                    if (cmds.length > 0) await execute("account.move", "write", [[f.id], { invoice_line_ids: cmds }]);
+                    await applyForcedAccountToInvoice(f.id);
+                };
+                if (f.state === "draft") await aplicar();
+                else if (cmds.length > 0) await comFaturaReaberta(f.id, aplicar);
             }
         };
 
@@ -1109,7 +1176,7 @@ export default async function handler(req, res) {
             const fat = await execute("account.move", "read", [[invoiceId]], { fields: ["state"] });
             if (!fat || fat.length === 0) { const err = new Error("Fatura não encontrada."); err.status = 404; throw err; }
             if (fat[0].state === "cancel") { const err = new Error("Esta fatura está cancelada."); err.status = 400; throw err; }
-            if (fat[0].state !== "draft") return false;
+            if (fat[0].state !== "draft") return false; // já lançada (agora a fatura é lançada na confirmação)
             const peds = await execute("sale.order", "search_read", [[["invoice_ids", "in", [invoiceId]]]], { fields: ["id"] });
             for (const p of (peds || [])) await sincronizarFaturaProvisoriaComPedido(p.id);
             // a data da fatura é sempre a do pedido; a data recebida só vale se não houver pedido ligado
@@ -1905,15 +1972,7 @@ export default async function handler(req, res) {
                         break;
                     }
                 }
-                if (!falha) {
-                    // fatura sem nenhum pagamento volta a ser provisória (só é lançada quando for paga de novo)
-                    try {
-                        const fx = await execute("account.move", "read", [[a.fatura.id]], { fields: ["amount_total", "amount_residual", "state"] });
-                        if (fx && fx[0] && fx[0].state === "posted" && r2c(fx[0].amount_residual) >= r2c(fx[0].amount_total) - 0.004) {
-                            await execute("account.move", "button_draft", [[a.fatura.id]]);
-                        }
-                    } catch (e) { /* melhor esforço: fica lançada e sem pagamento */ }
-                }
+                // a fatura sem nenhum pagamento continua LANÇADA (o Integrador a reabre sozinho quando precisar ajustar)
                 // destrava pedido e entrega conforme o novo estado de pagamento (mesmo se algo falhou no meio)
                 try { await sincronizarBloqueioEntregas(a.fatura.id); } catch (e) { /* melhor esforço */ }
                 if (falha) break;
@@ -2048,8 +2107,7 @@ export default async function handler(req, res) {
                     warnings.push("Pedido confirmado, mas não foi possível deixar o pedido destravado: " + e.message);
                 }
 
-                // Gera a fatura em rascunho (equivalente a escolher "Fatura normal" e "Criar Rascunho" no Odoo).
-                // A fatura NÃO é lançada automaticamente - isso é feito depois, na tela de revisão da fatura.
+                // Gera a fatura (equivalente a "Fatura normal" no Odoo) e já a lança.
                 try {
                     // garante que o pedido siga sem condição de pagamento (o Odoo pode preencher pelo cliente)
                     await execute("sale.order", "write", [[orderId], { payment_term_id: false }]).catch(() => {});
@@ -2068,6 +2126,10 @@ export default async function handler(req, res) {
                         } catch (e) {
                             warnings.push("Fatura criada, mas não foi possível definir a data da fatura: " + e.message);
                         }
+                        // A fatura já nasce LANÇADA (data = data do pedido). Para ajustes o Integrador a reabre e relança sozinho.
+                        await sincronizarDataDaFatura(orderId).catch(() => {});
+                        const avLanc = await lancarFaturaNova(invoiceId);
+                        if (avLanc) warnings.push("Fatura criada, mas não foi possível lançá-la (ela segue Provisória): " + avLanc);
                     } else {
                         warnings.push("Pedido confirmado, mas ainda não havia nada a faturar. Use o botão \"Gerar Fatura\" no pedido depois de confirmar a entrega.");
                     }
@@ -2134,11 +2196,12 @@ export default async function handler(req, res) {
 
             // Trava: faturas ativas do pedido. Qualquer pagamento, ou fatura já lançada, impede a troca.
             const faturas = (ped.invoice_ids || []).length
-                ? (await execute("account.move", "search_read", [[["id", "in", ped.invoice_ids], ["state", "!=", "cancel"]]], { fields: ["id", "name", "state", "payment_state", "amount_total", "amount_residual"] })) || []
+                ? (await execute("account.move", "search_read", [[["id", "in", ped.invoice_ids], ["state", "!=", "cancel"]]], { fields: CAMPOS_FATURA_ESTADO })) || []
                 : [];
             const comPagamento = faturas.some(f => ["paid", "in_payment", "partial", "reversed"].includes(f.payment_state) || (f.state === "posted" && Number(f.amount_residual) < Number(f.amount_total) - 0.004));
             if (comPagamento) return res.status(409).json({ error: "Esta venda já tem pagamento. Para trocar o cliente, estorne o pagamento primeiro.", codigo: "TEM_PAGAMENTO" });
-            if (faturas.some(f => f.state === "posted")) return res.status(409).json({ error: "A fatura desta venda já está lançada, por isso o cliente não pode ser trocado por aqui.", codigo: "FATURA_LANCADA" });
+            // fatura lançada sem pagamento é reaberta por baixo dos panos; só bloqueia lançada que não dê para reabrir
+            if (faturas.some(f => f.state === "posted" && !faturaLancadaSemPagamento(f))) return res.status(409).json({ error: "A fatura desta venda já está lançada, por isso o cliente não pode ser trocado por aqui.", codigo: "FATURA_LANCADA" });
 
             const valsPedido = { partner_id: novoId };
             if ((Array.isArray(ped.partner_invoice_id) ? ped.partner_invoice_id[0] : ped.partner_invoice_id) === antigoId) valsPedido.partner_invoice_id = novoId;
@@ -2153,11 +2216,16 @@ export default async function handler(req, res) {
                 return res.status(500).json({ error: "Não foi possível trocar o cliente do pedido: " + e.message });
             }
             const feitas = [];
+            const trocarNaFatura = async (id, parceiro) => {
+                const f = faturas.find(x => x.id === id);
+                if (f && faturaLancadaSemPagamento(f)) await comFaturaReaberta(id, () => execute("account.move", "write", [[id], { partner_id: parceiro }]));
+                else await execute("account.move", "write", [[id], { partner_id: parceiro }]);
+            };
             try {
-                for (const f of faturas) { await execute("account.move", "write", [[f.id], { partner_id: novoId }]); feitas.push(f.id); }
+                for (const f of faturas) { await trocarNaFatura(f.id, novoId); feitas.push(f.id); }
             } catch (e) {
                 // desfaz para não deixar pedido e fatura com clientes diferentes
-                for (const id of feitas) await execute("account.move", "write", [[id], { partner_id: antigoId }]).catch(() => {});
+                for (const id of feitas) await trocarNaFatura(id, antigoId).catch(() => {});
                 await execute("sale.order", "write", [[oid], valsVoltar]).catch(() => {});
                 return res.status(500).json({ error: "Não foi possível trocar o cliente na fatura; nada foi alterado. " + e.message });
             }
@@ -2227,8 +2295,20 @@ export default async function handler(req, res) {
                     try { await execute("sale.order", "action_unlock", [[oid]]); } catch (e) { estavaBloqueado = false; }
                 }
             }
+            // Fatura lançada e sem pagamento: volta a Provisória por baixo dos panos enquanto o pedido é ajustado
+            // (e é lançada de novo em religar(), em qualquer saída). Fatura com pagamento nunca é reaberta.
+            let faturasReabertas = [];
+            if (cmds.length > 0) {
+                try { faturasReabertas = await reabrirFaturasLivres(oid); }
+                catch (e) {
+                    if (estavaBloqueado) { try { await execute("sale.order", "action_lock", [[oid]]); } catch (e2) { /* ignora */ } }
+                    return res.status(400).json({ error: "Não foi possível preparar a fatura para o ajuste: " + e.message });
+                }
+            }
+            let avisosRelancar = [];
             const religar = async () => {
                 if (estavaBloqueado) { try { await execute("sale.order", "action_lock", [[oid]]); } catch (e) { /* ignora */ } }
+                if (faturasReabertas.length) { avisosRelancar = await relancarFaturas(faturasReabertas); faturasReabertas = []; }
             };
 
             // O Odoo não deixa reduzir/remover no pedido o que já foi entregue. Então, ANTES de alterar o pedido,
@@ -2319,6 +2399,13 @@ export default async function handler(req, res) {
                 }
             }
 
+            if (order_date) {
+                try { (await sincronizarDataDaFatura(oid)).forEach(a => warnings.push(a)); }
+                catch (e) { warnings.push("Pedido alterado, mas não foi possível atualizar a data da fatura: " + e.message); }
+            }
+            // relança a fatura antes de conferir o "faturado" (o Odoo só conta faturas lançadas)
+            await religar();
+
             // Se mexeu nas linhas, avisa o que ainda não acompanha o pedido (entrega e fatura)
             if (cmds.length > 0) {
                 try {
@@ -2331,12 +2418,7 @@ export default async function handler(req, res) {
                 } catch (e) { /* aviso é só informativo */ }
             }
 
-            if (order_date) {
-                try { (await sincronizarDataDaFatura(oid)).forEach(a => warnings.push(a)); }
-                catch (e) { warnings.push("Pedido alterado, mas não foi possível atualizar a data da fatura: " + e.message); }
-            }
-
-            await religar();
+            avisosRelancar.forEach(a => warnings.push(a));
             return res.status(200).json({ success: true, warnings });
         }
 
@@ -2357,7 +2439,8 @@ export default async function handler(req, res) {
                     await aplicarVencimentoNaFatura(invoiceIds[0], ped && ped[0] && ped[0].validity_date);
                 } catch (e) { /* o vencimento pode ser ajustado na fatura */ }
                 await sincronizarDataDaFatura(order_id).catch(() => {});
-                return res.status(200).json({ success: true, invoice_id: invoiceIds[0] });
+                const avLanc = await lancarFaturaNova(invoiceIds[0]);
+                return res.status(200).json({ success: true, invoice_id: invoiceIds[0], warnings: avLanc ? ["Fatura criada, mas não foi possível lançá-la (ela segue Provisória): " + avLanc] : [] });
             } catch (e) {
                 const diag = await diagnosticarPedidoSemFatura(order_id);
                 return res.status(500).json({ error: "Erro ao gerar a fatura: " + e.message + diag });
@@ -2388,15 +2471,20 @@ export default async function handler(req, res) {
             const { invoice_id, invoice_date, due_date, lines } = body;
             if (!invoice_id) return res.status(400).json({ error: "ID da fatura é obrigatório." });
             // como diz o título desta ação: só enquanto a fatura estiver em rascunho (Provisória)
-            const faturaAtual = await execute("account.move", "read", [[Number(invoice_id)]], { fields: ["state", "move_type"] });
+            const faturaAtual = await execute("account.move", "read", [[Number(invoice_id)]], { fields: CAMPOS_FATURA_ESTADO });
             if (!faturaAtual || !faturaAtual[0]) return res.status(404).json({ error: "Fatura não encontrada." });
-            if (faturaAtual[0].state !== "draft") return res.status(400).json({ error: "Só é possível alterar uma fatura enquanto ela estiver Provisória (rascunho)." });
+            // Provisória, ou lançada sem pagamento (aí o Integrador reabre, edita e relança sozinho)
+            if (faturaAtual[0].state !== "draft" && !faturaLancadaSemPagamento(faturaAtual[0])) return res.status(400).json({ error: "Só é possível alterar uma fatura enquanto ela estiver Provisória (rascunho)." });
             if ((lines || []).some(l => l && l.id && (!Number.isFinite(Number(l.discount || 0)) || Number(l.discount || 0) < 0 || Number(l.discount || 0) > 100))) {
                 return res.status(400).json({ error: "Desconto inválido (use de 0% a 100%)." });
             }
 
+            const avisosFatura = [];
+            const executarEdicao = async () => {
             const moveVals = {};
-            if (invoice_date) moveVals.invoice_date = invoice_date;
+            // a data da fatura é sempre a do pedido (campo da tela é só informativo); só vale a recebida se não houver pedido ligado
+            const pedsDaFatura = (await execute("sale.order", "search_read", [[["invoice_ids", "in", [Number(invoice_id)]]]], { fields: ["id"] }).catch(() => [])) || [];
+            if (invoice_date && pedsDaFatura.length === 0) moveVals.invoice_date = invoice_date;
             if (due_date) moveVals.invoice_date_due = due_date;
             const discountCommands = (lines || []).filter(l => l.id).map(l => [1, Number(l.id), { discount: Number(l.discount) || 0 }]);
             if (discountCommands.length > 0) moveVals.invoice_line_ids = discountCommands;
@@ -2405,10 +2493,10 @@ export default async function handler(req, res) {
             }
 
             await applyForcedAccountToInvoice(Number(invoice_id));
+            for (const p of pedsDaFatura) await sincronizarDataDaFatura(p.id).catch(() => {});
 
             // A fatura provisória acompanha o pedido. Então o desconto mudado aqui também vai para a linha do pedido;
             // sem isso, na próxima sincronização o desconto do pedido voltaria por cima do que foi digitado na fatura.
-            const avisosFatura = [];
             const linhasComId = (lines || []).filter(l => l && l.id);
             if (linhasComId.length > 0) {
                 try {
@@ -2425,6 +2513,13 @@ export default async function handler(req, res) {
                     }
                 } catch (e) { /* melhor esforço */ }
             }
+            };
+            try {
+                if (faturaAtual[0].state === "draft") await executarEdicao();
+                else await comFaturaReaberta(Number(invoice_id), executarEdicao);
+            } catch (e) {
+                return res.status(500).json({ error: "Não foi possível salvar a fatura: " + e.message });
+            }
 
             return res.status(200).json({ success: true, warnings: avisosFatura });
         }
@@ -2434,6 +2529,8 @@ export default async function handler(req, res) {
             const { invoice_id } = body;
             if (!invoice_id) return res.status(400).json({ error: "ID da fatura é obrigatório." });
             try {
+                const st = await execute("account.move", "read", [[Number(invoice_id)]], { fields: ["state"] });
+                if (st && st[0] && st[0].state === "posted") return res.status(200).json({ success: true }); // já lançada
                 await execute("account.move", "action_post", [[Number(invoice_id)]]);
                 return res.status(200).json({ success: true });
             } catch (e) {
