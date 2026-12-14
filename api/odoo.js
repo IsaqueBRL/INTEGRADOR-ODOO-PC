@@ -775,6 +775,22 @@ export default async function handler(req, res) {
             }
             return reabertas;
         };
+        // Diário das faturas de venda: "VENDAS SEM NF" (registro numérico, sem valor fiscal). Só para fatura NOVA,
+        // ainda provisória e nunca lançada (número "/"): uma fatura que já teve número fica no diário em que nasceu.
+        const definirDiarioVendasSemNF = async (invoiceId) => {
+            try {
+                const jId = await cached("diario_vendas_sem_nf", TTL_LONG, async () => {
+                    const j = await execute("account.journal", "search_read", [[["type", "=", "sale"], ["name", "=ilike", "VENDAS SEM NF"]]], { fields: ["id"], limit: 1 });
+                    return j && j[0] ? j[0].id : 0;
+                });
+                if (!jId) return;
+                const f = await execute("account.move", "read", [[Number(invoiceId)]], { fields: ["state", "name", "journal_id"] });
+                if (!f || !f[0] || f[0].state !== "draft" || (f[0].name && f[0].name !== "/")) return;
+                if (Array.isArray(f[0].journal_id) && f[0].journal_id[0] === jId) return;
+                await execute("account.move", "write", [[Number(invoiceId)], { journal_id: jId }]);
+                await applyForcedAccountToInvoice(Number(invoiceId)); // trocar o diário pode refazer a conta das linhas
+            } catch (e) { console.warn("diário VENDAS SEM NF não aplicado:", e.message); }
+        };
         // Lança de novo as faturas reabertas. Devolve avisos (texto) das que não puderam ser relançadas.
         const relancarFaturas = async (ids) => {
             const avisos = [];
@@ -806,7 +822,10 @@ export default async function handler(req, res) {
         const lancarFaturaNova = async (invoiceId) => {
             try {
                 const st = await execute("account.move", "read", [[Number(invoiceId)]], { fields: ["state"] });
-                if (st && st[0] && st[0].state === "draft") await execute("account.move", "action_post", [[Number(invoiceId)]]);
+                if (st && st[0] && st[0].state === "draft") {
+                    await definirDiarioVendasSemNF(invoiceId);
+                    await execute("account.move", "action_post", [[Number(invoiceId)]]);
+                }
                 return null;
             } catch (e) { return e.message; }
         };
@@ -1199,6 +1218,7 @@ export default async function handler(req, res) {
             let datou = false;
             for (const p of (peds || [])) { await sincronizarDataDaFatura(p.id).catch(() => {}); datou = true; }
             if (invoiceDate && !datou) await execute("account.move", "write", [[invoiceId], { invoice_date: invoiceDate }]);
+            await definirDiarioVendasSemNF(invoiceId);
             await execute("account.move", "action_post", [[invoiceId]]);
             return true;
         };
@@ -2564,6 +2584,7 @@ export default async function handler(req, res) {
             try {
                 const st = await execute("account.move", "read", [[Number(invoice_id)]], { fields: ["state"] });
                 if (st && st[0] && st[0].state === "posted") return res.status(200).json({ success: true }); // já lançada
+                await definirDiarioVendasSemNF(invoice_id);
                 await execute("account.move", "action_post", [[Number(invoice_id)]]);
                 return res.status(200).json({ success: true });
             } catch (e) {
