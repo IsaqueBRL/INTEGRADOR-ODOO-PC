@@ -506,6 +506,8 @@ export default async function handler(req, res) {
             return await execute("res.partner", "create", [vals]);
         };
         const applyForcedAccountToInvoice = async (invoiceId) => {
+            return; // conta da fatura = conta do produto (sem forçar)
+            // (código abaixo mantido só como referência do que foi desligado)
             const accountId = await resolveForcedAccountId();
             if (!accountId) return;
             const lines = await execute("account.move.line", "search_read", [[["move_id", "=", invoiceId], ["display_type", "=", "product"], ["account_id", "!=", accountId]]], { fields: ["id"] });
