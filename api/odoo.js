@@ -95,6 +95,30 @@ const lookups = {
     internalPickingTypes: () => cached("picking_types_internal", TTL_LONG, () => execute("stock.picking.type", "search_read", [[["code", "=", "internal"]]], { fields: ["id", "name", "default_location_src_id", "default_location_dest_id"] }))
 };
 
+// ---- Contagem geral de estoque (feita no app mobile): enquanto alguém conta, o local não vende ----
+const MSG_ESTOQUE_EM_CONTAGEM = "O estoque deste local está sendo ajustado agora. Tente novamente em alguns minutos.";
+async function lerContagem(locId) {
+    try {
+        const t = await execute("ir.config_parameter", "get_param", ["deuris.contagem_estoque." + Number(locId)]);
+        if (!t) return null;
+        const c = JSON.parse(String(t));
+        return c && c.ate > Date.now() ? c : null;     // vencida = liberada
+    } catch (e) { return null; }
+}
+// Devolve a mensagem de bloqueio se o estoque do armazém estiver em contagem (senão null). Falha de leitura nunca derruba a venda.
+async function estoqueEmContagem(warehouseId) {
+    try {
+        const wid = Number(warehouseId);
+        if (!wid) return null;
+        const locId = await cached("lot_stock_wh_" + wid, 10 * 60 * 1000, async () => {
+            const w = await execute("stock.warehouse", "read", [[wid]], { fields: ["lot_stock_id"] });
+            return w && w[0] && Array.isArray(w[0].lot_stock_id) ? w[0].lot_stock_id[0] : 0;
+        });
+        return locId && (await lerContagem(locId)) ? MSG_ESTOQUE_EM_CONTAGEM : null;
+    } catch (e) { return null; }
+}
+
+
 // Contas de caixa/banco (mesmo critério da tela Financeiro), incluindo as de saldo zero
 // (guardada por 1 min: era consultada de novo a cada pagamento/crédito/extrato; qualquer gravação limpa esse cache)
 function getCashBankAccounts() {
@@ -2090,6 +2114,13 @@ export default async function handler(req, res) {
             const { order_id, partner_id, due_date, order_date, invoice_date, warehouse_id, lines, confirm, removed_line_ids, note } = body;
 
             if (!partner_id) return res.status(400).json({ error: "Selecione um cliente para o pedido." });
+            // contagem geral de estoque em andamento: não lança venda (orçamento sem confirmar pode)
+            if (confirm) {
+                let whId = warehouse_id;
+                if (!whId && order_id) { const o = await execute("sale.order", "read", [[Number(order_id)]], { fields: ["warehouse_id"] }).catch(() => []); whId = o && o[0] && Array.isArray(o[0].warehouse_id) ? o[0].warehouse_id[0] : 0; }
+                const bloq = await estoqueEmContagem(whId);
+                if (bloq) return res.status(409).json({ error: bloq, estoque_em_contagem: true });
+            }
             const validLines = (lines || []).filter(l => l.product_id);
             if (validLines.length === 0) return res.status(400).json({ error: "Adicione ao menos um produto ao pedido." });
             const erroLinhas = erroNasLinhas(validLines, true);
@@ -2333,6 +2364,11 @@ export default async function handler(req, res) {
             const { order_id, lines, removed_line_ids, order_date, due_date, note } = body;
             if (!order_id) return res.status(400).json({ error: "ID do pedido é obrigatório." });
             const oid = Number(order_id);
+            {
+                const o = await execute("sale.order", "read", [[oid]], { fields: ["warehouse_id"] }).catch(() => []);
+                const bloq = await estoqueEmContagem(o && o[0] && Array.isArray(o[0].warehouse_id) ? o[0].warehouse_id[0] : 0);
+                if (bloq) return res.status(409).json({ error: bloq, estoque_em_contagem: true });
+            }
             const comProduto = (lines || []).filter(l => l && l.product_id);
             const erroLinhasUp = erroNasLinhas(comProduto.filter(l => !l.id), true) || erroNasLinhas(comProduto.filter(l => l.id), false);
             if (erroLinhasUp) return res.status(400).json({ error: erroLinhasUp });
