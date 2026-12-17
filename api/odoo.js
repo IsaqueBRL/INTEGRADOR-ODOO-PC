@@ -781,6 +781,12 @@ export default async function handler(req, res) {
         // ainda provisória e nunca lançada (número "/"): uma fatura que já teve número fica no diário em que nasceu.
         const definirDiarioVendasSemNF = async (invoiceId) => {
             try {
+                // "Banco destinatário" da fatura fica em branco (o Odoo novo preenche com a conta da empresa por conta própria)
+                const limparBanco = async () => {
+                    const b = await execute("account.move", "read", [[Number(invoiceId)]], { fields: ["state", "partner_bank_id"] });
+                    if (b && b[0] && b[0].state === "draft" && b[0].partner_bank_id) await execute("account.move", "write", [[Number(invoiceId)], { partner_bank_id: false }]);
+                };
+                await limparBanco();
                 const jId = await cached("diario_vendas_sem_nf", TTL_LONG, async () => {
                     const j = await execute("account.journal", "search_read", [[["type", "=", "sale"], ["name", "=ilike", "VENDAS SEM NF"]]], { fields: ["id"], limit: 1 });
                     return j && j[0] ? j[0].id : 0;
@@ -790,6 +796,7 @@ export default async function handler(req, res) {
                 if (!f || !f[0] || f[0].state !== "draft" || (f[0].name && f[0].name !== "/")) return;
                 if (Array.isArray(f[0].journal_id) && f[0].journal_id[0] === jId) return;
                 await execute("account.move", "write", [[Number(invoiceId)], { journal_id: jId }]);
+                await limparBanco();
                 await applyForcedAccountToInvoice(Number(invoiceId)); // trocar o diário pode refazer a conta das linhas
             } catch (e) { console.warn("diário VENDAS SEM NF não aplicado:", e.message); }
         };
@@ -799,7 +806,7 @@ export default async function handler(req, res) {
             for (const id of (ids || [])) {
                 try {
                     const st = await execute("account.move", "read", [[id]], { fields: ["state", "name"] });
-                    if (st && st[0] && st[0].state === "draft") await execute("account.move", "action_post", [[id]]);
+                    if (st && st[0] && st[0].state === "draft") { await definirDiarioVendasSemNF(id); await execute("account.move", "action_post", [[id]]); }
                 } catch (e) {
                     avisos.push("A fatura ficou Provisória (não foi possível lançá-la de novo): " + e.message);
                 }
