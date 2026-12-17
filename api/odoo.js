@@ -1225,6 +1225,23 @@ export default async function handler(req, res) {
             return true;
         };
 
+        // Odoo novo: a conta bancária da EMPRESA ligada à fatura precisa estar marcada como "confiável" para registrar
+        // pagamento ("Confiar na Conta Bancária"). É a conta da própria empresa, então o Integrador marca sozinho.
+        const confiarContaBancariaDaFatura = async (invoiceId) => {
+            try {
+                const f = await execute("account.move", "read", [[Number(invoiceId)]], { fields: ["partner_bank_id"] });
+                const bankId = f && f[0] && Array.isArray(f[0].partner_bank_id) ? f[0].partner_bank_id[0] : null;
+                if (!bankId) return false;
+                const defs = await cached("fields_res.partner.bank", TTL_LONG, () => execute("res.partner.bank", "fields_get", [], { attributes: ["type"] })) || {};
+                const campo = ["allow_out_payment", "is_trusted", "trusted"].find(c => defs[c] && defs[c].type === "boolean");
+                if (!campo) return false;
+                const b = await execute("res.partner.bank", "read", [[bankId]], { fields: [campo] });
+                if (b && b[0] && b[0][campo]) return false;
+                await execute("res.partner.bank", "write", [[bankId], { [campo]: true }]);
+                return true;
+            } catch (e) { console.warn("conta bancária não marcada como confiável:", e.message); return false; }
+        };
+
         // Escreve a observação no campo "Referência" do lançamento no diário e no campo "Anotação" do pagamento
         // (os nomes técnicos mudam entre versões do Odoo, então procura pelo rótulo e tenta cada campo com segurança)
         const anotarPagamento = async (paymentId, texto) => {
@@ -1376,13 +1393,22 @@ export default async function handler(req, res) {
 
                 if (paraFatura > 0.004) {
                     const ctx = { active_model: "account.move", active_ids: [invoiceId] };
-                    const wizardId = await execute("account.payment.register", "create", [{
-                        journal_id: Number(journal_id),
-                        amount: paraFatura,
-                        payment_date: payment_date || false
-                    }], { context: ctx });
-                    if (!wizardId) throw new Error("Não foi possível gerar o pagamento no Odoo.");
-                    await execute("account.payment.register", "action_create_payments", [[wizardId]], { context: ctx });
+                    const gerarPagamento = async () => {
+                        const wizardId = await execute("account.payment.register", "create", [{
+                            journal_id: Number(journal_id),
+                            amount: paraFatura,
+                            payment_date: payment_date || false
+                        }], { context: ctx });
+                        if (!wizardId) throw new Error("Não foi possível gerar o pagamento no Odoo.");
+                        await execute("account.payment.register", "action_create_payments", [[wizardId]], { context: ctx });
+                    };
+                    await confiarContaBancariaDaFatura(invoiceId);
+                    try { await gerarPagamento(); }
+                    catch (e) {
+                        // se mesmo assim o Odoo reclamar da conta bancária, marca como confiável e tenta mais uma vez
+                        if (/confi[áa]vel|trusted/i.test(String(e.message)) && await confiarContaBancariaDaFatura(invoiceId)) await gerarPagamento();
+                        else throw e;
+                    }
                 }
 
                 // Passou do saldo: o excedente entra como pagamento do cliente sem fatura (= crédito para compras futuras)
