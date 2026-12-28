@@ -2294,7 +2294,7 @@
                         <td><span class="category-badge">${escHtml(category)}</span></td>
                         <td class="cost-col">R$ ${cost.toFixed(2)}</td>
                         <td class="price-col">R$ ${price.toFixed(2)}</td>
-                        <td class="cost-col">${cost > 0 && price > 0 ? (price / cost).toFixed(2) + 'x' : '—'}</td>
+                        <td class="cost-col">${cost > 0 && price > 0 ? (price / cost).toFixed(2) : '—'}</td>
                         <td><span class="stock-badge ${qtyClass}">${qty} un</span></td>
                         <td style="text-align: center;">
                             <button class="btn-edit" onclick="editarProdutoDaLista(${prod.id})">Editar</button>
