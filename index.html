@@ -598,8 +598,9 @@
                         <th class="col-sel"><input type="checkbox" id="produtosSelTodos" onclick="produtosSelTodos(this.checked)" title="Selecionar todos os produtos da lista"></th>
                         <th>DESCRIÇÃO</th>
                         <th>CATEGORIA</th>
-                        <th>PREÇO VENDA</th>
                         <th>CUSTO</th>
+                        <th>VENDA</th>
+                        <th>MARKUP</th>
                         <th>ESTOQUE</th>
                         <th style="width: 80px; text-align: center;">AÇÃO</th>
                     </tr>
@@ -2270,7 +2271,7 @@
 
             if (!data.result || data.result.length === 0) {
                 status.innerText = "Nenhum produto encontrado.";
-                results.innerHTML = `<tr><td colspan="7" style="text-align: center; color: #888;">Nenhum produto encontrado</td></tr>`;
+                results.innerHTML = `<tr><td colspan="8" style="text-align: center; color: #888;">Nenhum produto encontrado</td></tr>`;
                 produtosPodarSel();
                 return;
             }
@@ -2291,8 +2292,9 @@
                         <td class="col-sel"><input type="checkbox" data-prod-id="${prod.id}"${produtosSel.has(prod.id) ? ' checked' : ''} onclick="produtosCliqueCaixa(event, this)" title="Shift+clique marca um intervalo" aria-label="Selecionar ${escHtml(prod.name || '')}"></td>
                         <td><strong>${escHtml(prod.name || '-')}</strong></td>
                         <td><span class="category-badge">${escHtml(category)}</span></td>
-                        <td class="price-col">R$ ${price.toFixed(2)}</td>
                         <td class="cost-col">R$ ${cost.toFixed(2)}</td>
+                        <td class="price-col">R$ ${price.toFixed(2)}</td>
+                        <td class="cost-col">${cost > 0 && price > 0 ? (price / cost).toFixed(2) + 'x' : '—'}</td>
                         <td><span class="stock-badge ${qtyClass}">${qty} un</span></td>
                         <td style="text-align: center;">
                             <button class="btn-edit" onclick="editarProdutoDaLista(${prod.id})">Editar</button>
@@ -2305,7 +2307,7 @@
         } catch (e) {
             if (reqId !== produtosReqId) return;
             status.innerText = "Erro ao carregar produtos.";
-            results.innerHTML = `<tr><td colspan="7" style="text-align: center; color: red;">Erro ao carregar dados</td></tr>`;
+            results.innerHTML = `<tr><td colspan="8" style="text-align: center; color: red;">Erro ao carregar dados</td></tr>`;
         }
     }
 
